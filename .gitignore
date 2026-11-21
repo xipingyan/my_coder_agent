@@ -10,10 +10,8 @@ ovms_cache
 llama.cpp
 
 .ollama_model_fingerprint
-Modelfile
 ollama_server.log
 ollama_server.pid
 tmp/
-EOF
 .agent
 hellowork
