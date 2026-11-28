@@ -1824,7 +1824,8 @@ $("resend-btn").addEventListener("click", resend);
 $("input").addEventListener("keydown", (e) => {
   // ignore Enter while an IME (e.g. Chinese pinyin) composition is in progress
   if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); send(); }
+  // Enter sends; Shift+Enter inserts a newline
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $("stop-btn").addEventListener("click", () => {
   call("cancel");
