@@ -5,12 +5,12 @@
 
 set -euo pipefail
 
-MODEL_NAME="${1:-smtek/Swift-Qwen3.8-27B:latest}"
+MODEL_NAME="${1:-smtek/Swift-Qwen3.8-27B:map-k4v}"
 
 # ---------- 解析模型名 ----------
 parse_model() {
     local name="$1"
-    local tag="latest"
+    local tag="map-k4v"
     if [[ "$name" == *:* ]]; then
         tag="${name##*:}"
         name="${name%:*}"
