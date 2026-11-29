@@ -319,6 +319,30 @@ app.whenReady().then(() => {
     const r = await dialog.showOpenDialog(window, { properties: ["openFile", "multiSelections"] });
     return r.canceled ? [] : r.filePaths;
   });
+  ipcMain.handle("pick-images", async () => {
+    if (!window) return [];
+    const r = await dialog.showOpenDialog(window, {
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+  const IMG_MIME: Record<string, string> = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+  };
+  ipcMain.handle("read-image", (_e, p: string): { dataUrl?: string; name?: string; error?: string } => {
+    try {
+      const ext = path.extname(p).toLowerCase();
+      const mime = IMG_MIME[ext];
+      if (!mime) return { error: `not a supported image (${ext})` };
+      const buf = fs.readFileSync(p);
+      if (buf.length > 20 * 1024 * 1024) return { error: "image too large (max 20 MB)" };
+      return { dataUrl: `data:${mime};base64,${buf.toString("base64")}`, name: path.basename(p) };
+    } catch (e: any) {
+      return { error: String(e?.message ?? e) };
+    }
+  });
   ipcMain.handle("read-file", (_e, p: string): { content?: string; error?: string } => {
     try {
       const buf = fs.readFileSync(p);

@@ -306,7 +306,8 @@ class Server:
     def submit(self, p: dict) -> dict:
         e = self._require_engine()
         prompt, task_type = p.get("prompt", ""), p.get("task_type")
-        return self._start_turn(lambda: e.submit(prompt, task_type))
+        images = p.get("images") or None  # [{name, data_url}] vision input
+        return self._start_turn(lambda: e.submit(prompt, task_type, images))
 
     def list_dir(self, p: dict) -> dict:
         """List a directory on the machine the server runs on.

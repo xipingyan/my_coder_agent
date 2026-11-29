@@ -64,12 +64,18 @@ MTP 配置存在**模型 params**里（不是环境变量、不是启动参数�
 ## mmproj / VLM 视觉层
 
 - vision projector 是独立 blob（本仓库 `sha256-2e968a6a...`，629 MB，CLIP 编码器），
-  以 `application/vnd.ollama.image.vision` layer 挂在 manifest 上；**没有这个 layer 的 tag 不能处理图片**。
-- 启用方法（离线，不下载）：把 vision layer 条目（`{"mediaType":"application/vnd.ollama.image.vision","digest":"sha256:...","size":<字节数>}`）
+  以 vision layer 挂在 manifest 上；**没有这个 layer 的 tag 不能处理图片**。
+- **mediaType 必须是 `application/vnd.ollama.image.projector`**（Ollama 0.33.0-rc2 二进制只认
+  `image.projector`，不认 `image.vision`）。写成 `image.vision` 时 Ollama 静默跳过该 layer，
+  llama-server 命令行没有 `--mmproj`，图片请求返回 500
+  `image input is not supported - hint: ... provide the mmproj`，日志无任何报错——
+  2026-11-29 实测踩坑，已把两个 tag 的 manifest 改成 `image.projector` 后正常。
+- 启用方法（离线，不下载）：把 vision layer 条目（`{"mediaType":"application/vnd.ollama.image.projector","digest":"sha256:...","size":<字节数>}`）
   追加到目标 tag manifest 的 `layers` 数组。追加前确认：
   1. blob 本地存在且 `sha256sum` 与 digest 一致；
   2. vision 层与当前 model 权重兼容（看 `latest` manifest 的 `"from"` 字段和 model blob 大小是否一致）；
-  3. 追加后 params 层（含 num_ctx）原样保留。
+  3. 追加后 params 层（含 num_ctx）原样保留；
+  4. mediaType 写 `application/vnd.ollama.image.projector`（不是 `image.vision`）。
 - 显存影响：mmproj 常驻 ~630 MiB，与 ctx 无关；图片 token 正常占用 KV cells。
   加载时 llama-server 的 fit 步骤会自动核算显存，放不下会主动降级（减 ctx/减层）而不是 crash——
   **重启后必须看 fit 日志**：`will leave N >= 1024 MiB ... no changes needed` 才说明 ctx 没被压缩。

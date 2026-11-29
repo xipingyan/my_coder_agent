@@ -336,6 +336,16 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   padding: 8px;
 }
 #send-row { display: flex; justify-content: flex-end; padding-top: 4px; gap: 8px; }
+#img-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; }
+.img-chip {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  max-width: 260px; padding: 3px 6px; border: 1px solid var(--border, #999);
+  border-radius: 6px; background: var(--panel, #f4f4f4); font-size: 12px;
+}
+.img-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
+.img-chip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-chip .rm { cursor: pointer; opacity: .6; padding: 0 2px; }
+.img-chip .rm:hover { opacity: 1; }
 .flex1 { flex: 1; }
 
 /* log panes (right side) */

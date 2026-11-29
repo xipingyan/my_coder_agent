@@ -148,6 +148,7 @@ const S = {
   mdBlock: null as { append: (text: string) => void; el: HTMLElement } | null,
   pendingDocs: new Map<string, string>(),
   planDict: null as Record<string, any> | null,
+  images: [] as { name: string; dataUrl: string }[],
 };
 
 // --------------------------------------------------------------- rpc client
@@ -1487,9 +1488,16 @@ function send() {
   const task = ($("task-combo") as HTMLSelectElement).value;
   const taskType = task === "(auto)" ? null : task;
   if (S.mode === 1) {
+    if (S.images.length) chat.line("\n[images are not supported in plan mode - removing them]", "c-warn");
+    S.images = [];
+    renderImgChips();
     call("submit_plan", { goal: prompt }).then((r) => afterSubmit(r));
   } else {
-    call("submit", { prompt, task_type: taskType }).then((r) => afterSubmit(r));
+    const images = S.images.length
+      ? S.images.map((im) => ({ name: im.name, data_url: im.dataUrl })) : undefined;
+    S.images = [];
+    renderImgChips();
+    call("submit", { prompt, task_type: taskType, images }).then((r) => afterSubmit(r));
   }
 }
 
@@ -1517,6 +1525,28 @@ async function resend() {
   S.thinkChars = 0;
 }
 
+// Render the images attached to the turn that just started: the data URLs
+// live in the turn's user message (session_turns), so fetch them by turn id.
+async function renderTurnImages() {
+  const r = await call("session_detail");
+  const turns = r?.turns ?? [];
+  const last = turns[turns.length - 1];
+  const content = last?.messages?.[0]?.content;
+  if (!Array.isArray(content)) return;
+  const urls = content
+    .filter((p: any) => p?.type === "image_url")
+    .map((p: any) => p.image_url?.url)
+    .filter(Boolean);
+  for (const url of urls) {
+    const div = document.createElement("div");
+    const img = document.createElement("img");
+    img.src = url;
+    img.style.cssText = "max-width:240px;max-height:160px;border-radius:6px;margin:4px 0;";
+    div.appendChild(img);
+    $("chat").appendChild(div);
+  }
+}
+
 function afterSubmit(r: any) {
   if (r && r.__error) {
     chat.line(`\n[error] ${r.__error}`, "c-error");
@@ -1542,6 +1572,9 @@ function onEvent(ev: AgentEvent) {
     S.thinkChars = 0;
     chat.line(`\nYou  [${d.task_type}]  ${stampOf(ev.ts)}`, "c-user");
     chat.mdBlock().append(d.prompt);
+    // show attached images (names only: the data URLs live in the turn's
+    // messages; fetch them from the saved turn's user message for display)
+    if ((d.images ?? []).length) void renderTurnImages();
     log(ev, `task type ${d.task_type}`);
     refreshTurnList();
     refreshSessionList();
@@ -1805,8 +1838,72 @@ $("attach-btn").addEventListener("click", async () => {
   for (const f of files) await insertFile(f);
 });
 
-// Drag & drop files onto the prompt: insert their content.
 const inputEl = $("input") as HTMLTextAreaElement;
+
+// ------------------------------------------------------------- image attach
+// Images are kept as data URLs in S.images and sent as OpenAI vision content
+// parts with the prompt (the model sees them; the prompt text is unchanged).
+interface ImgAttach { name: string; dataUrl: string; }
+const MAX_IMG_BYTES = 20 * 1024 * 1024; // must match the main-process read-image cap
+const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+function renderImgChips() {
+  const el = $("img-attach");
+  el.innerHTML = "";
+  if (!S.images.length) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  S.images.forEach((im, i) => {
+    const chip = document.createElement("span");
+    chip.className = "img-chip";
+    chip.title = im.name;
+    const img = document.createElement("img");
+    img.src = im.dataUrl;
+    const nm = document.createElement("span");
+    nm.className = "nm";
+    nm.textContent = im.name;
+    const rm = document.createElement("span");
+    rm.className = "rm";
+    rm.textContent = "✕";
+    rm.title = "Remove";
+    rm.addEventListener("click", () => { S.images.splice(i, 1); renderImgChips(); });
+    chip.append(img, nm, rm);
+    el.appendChild(chip);
+  });
+}
+
+function addImage(name: string, dataUrl: string) {
+  S.images.push({ name, dataUrl });
+  renderImgChips();
+}
+
+$("attach-img-btn").addEventListener("click", async () => {
+  const files = await window.api.pickImages();
+  for (const f of files) {
+    const r = await window.api.readImage(f);
+    if (r.error) { chat.line(`\n[could not attach ${f}: ${r.error}]`, "c-error"); continue; }
+    addImage(r.name!, r.dataUrl!);
+  }
+  ($("input") as HTMLTextAreaElement).focus();
+});
+
+// Paste an image from the clipboard into the prompt.
+inputEl.addEventListener("paste", (e) => {
+  const items = Array.from(e.clipboardData?.items ?? []);
+  const imgs = items.filter((it) => it.type.startsWith("image/"));
+  if (!imgs.length) return;
+  e.preventDefault();
+  for (const it of imgs) {
+    const f = it.getAsFile();
+    if (!f) continue;
+    if (f.size > MAX_IMG_BYTES) { chat.line(`\n[image ${f.name || "pasted"} too large (max 20 MB)]`, "c-warn"); continue; }
+    const reader = new FileReader();
+    reader.onload = () => addImage(f.name || `pasted-${Date.now()}.png`, String(reader.result));
+    reader.readAsDataURL(f);
+  }
+});
+
+// Drag & drop files onto the prompt: images become attachments, text files
+// are inserted as <file> blocks.
 inputEl.addEventListener("dragover", (e) => {
   e.preventDefault();
   e.dataTransfer!.dropEffect = "copy";
@@ -1815,7 +1912,15 @@ inputEl.addEventListener("drop", async (e) => {
   e.preventDefault();
   const files = Array.from(e.dataTransfer!.files).map((f: any) => f.path).filter(Boolean);
   if (!files.length) return; // plain text drop: let the browser handle it
-  for (const f of files) await insertFile(f);
+  for (const f of files) {
+    if (IMG_EXT.test(f)) {
+      const r = await window.api.readImage(f);
+      if (r.error) chat.line(`\n[could not attach ${f}: ${r.error}]`, "c-error");
+      else addImage(r.name!, r.dataUrl!);
+    } else {
+      await insertFile(f);
+    }
+  }
 });
 
 // ------------------------------------------------------------------ wiring

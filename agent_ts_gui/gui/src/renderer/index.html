@@ -72,10 +72,12 @@
       </div>
       <div class="splitter h" id="split-input" title="Drag to resize, double-click to reset"></div>
       <div id="input-zone">
+        <div id="img-attach" class="hidden"></div>
         <textarea id="input" placeholder="Describe the task...  (Enter to send, Shift+Enter for newline)"></textarea>
         <div id="send-row">
           <span class="flex1"></span>
           <button id="attach-btn" title="Insert a file's content into the prompt">📎 File</button>
+          <button id="attach-img-btn" title="Attach an image (vision input)">🖼 Image</button>
           <button id="resend-btn" title="Re-send the last prompt (rewinds to it first)">↻ Re-send</button>
           <button id="send-btn">Send (Enter)</button>
         </div>
