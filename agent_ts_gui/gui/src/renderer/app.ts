@@ -347,20 +347,129 @@ function resetViews() {
   S.block = null;
   S.mdBlock = null;
   S.thinkChars = 0;
+  toolBlocks.clear();
   $("llm-label").textContent = "";
   setState("idle", "");
 }
 
 // ------------------------------------------------------- chat rendering
-function chatTool(name: string, args: Record<string, any>, agent = "main") {
-  const who = agent === "main" ? "" : `[${agent}] `;
-  chat.line(`\n> ${who}${name}  ${short(argsSummary(name, args), 160)}`, "c-tool", true);
-  S.block = null;
-  S.mdBlock = null;
+// run_command gets a dedicated block: the command rendered like a markdown
+// code fence (bash-highlighted), the result in its own pane, both collapsible
+// via <details> when long. Other tools stay on a single plain line.
+const CMD_COLLAPSE_CHARS = 120;
+const OUT_COLLAPSE_LINES = 12;
+const OUT_COLLAPSE_CHARS = 800;
+const toolBlocks = new Map<string, { out: HTMLElement; placeholder: HTMLElement }>();
+
+function hlCode(text: string, lang: string): string {
+  const L = lang && hljs.getLanguage(lang) ? lang : "plaintext";
+  return hljs.highlight(text, { language: L, ignoreIllegals: true }).value;
 }
 
-function chatResult(ok: boolean, text: string) {
-  chat.line("  " + short(text, 300), ok ? "c-muted" : "c-error", true);
+// GitHub-style copy icon (two overlapping rectangles) + a check for success
+const COPY_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill-rule="evenodd" d="M2 2.75A.75.75 0 0 1 2.75 2h4.5a.75.75 0 0 1 0 1.5h-4.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-4.5a.75.75 0 0 1 1.5 0v4.5A1.75 1.75 0 0 1 11.25 14h-8.5A1.75 1.75 0 0 1 1 12.25v-8.5c0-.138.112-.25.25-.25Zm6.5 0a.75.75 0 0 1 .75-.75h4.5c.966 0 1.75.784 1.75 1.75v4.5a.75.75 0 0 1-1.5 0v-4.5a.25.25 0 0 0-.25-.25h-4.5a.75.75 0 0 1-.75-.75ZM3.25 5.5a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Zm0 2.5a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Zm0 2.5a.75.75 0 0 1 .75-.75h2.25a.75.75 0 0 1 0 1.5h-2.25a.75.75 0 0 1-.75-.75Z"/></svg>`;
+const CHECK_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill-rule="evenodd" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg>`;
+
+function chatTool(name: string, args: Record<string, any>, agent = "main", id?: string) {
+  const who = agent === "main" ? "" : `[${agent}] `;
+  if (name !== "run_command") {
+    chat.line(`\n> ${who}${name}  ${short(argsSummary(name, args), 160)}`, "c-tool", true);
+    S.block = null;
+    S.mdBlock = null;
+    return;
+  }
+  const cmd = String(args.command ?? "");
+  const lines = cmd.split("\n");
+  const collapsed = cmd.length > CMD_COLLAPSE_CHARS || lines.length > 1;
+  const div = document.createElement("div");
+  div.className = "tool";
+  const cmdHtml = hlCode(cmd, "bash");
+  if (collapsed) {
+    div.innerHTML = `<details class="tool-cmd-d"><summary class="c-tool m">$ ${esc(short(lines[0], 100))}` +
+      (lines.length > 1 ? ` …(${lines.length} lines)` : "") +
+      `</summary><pre class="tool-cmd"><code>${cmdHtml}</code></pre></details>`;
+  } else {
+    // the pre scrolls horizontally on its own; the button lives on the wrapper
+    // so it stays pinned to the right edge when the scrollbar is dragged
+    div.innerHTML = `<div class="tool-cmd-wrap"><pre class="tool-cmd"><span class="c-tool">$ </span><code>${cmdHtml}</code></pre></div>`;
+  }
+  // copy button: copies ONLY the command (never the output), for re-running locally
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "tool-copy";
+  copyBtn.title = "Copy command";
+  copyBtn.innerHTML = COPY_ICON;
+  copyBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void navigator.clipboard.writeText(cmd).then(() => {
+      copyBtn.innerHTML = CHECK_ICON;
+      setTimeout(() => { copyBtn.innerHTML = COPY_ICON; }, 1200);
+    }).catch(() => {
+      copyBtn.classList.add("bad");
+      setTimeout(() => { copyBtn.classList.remove("bad"); }, 1200);
+    });
+  });
+  if (collapsed) {
+    (div.querySelector("summary") as HTMLElement).appendChild(copyBtn);
+  } else {
+    (div.querySelector(".tool-cmd-wrap") as HTMLElement).appendChild(copyBtn);
+  }
+  const out = document.createElement("div");
+  out.className = "tool-out";
+  const ph = document.createElement("span");
+  ph.className = "tool-ph";
+  ph.textContent = "running…";
+  out.appendChild(ph);
+  div.appendChild(out);
+  chat.el.appendChild(div);
+  S.block = null;
+  S.mdBlock = null;
+  if (id) toolBlocks.set(id, { out, placeholder: ph });
+}
+
+function chatResult(ok: boolean, text: string, id?: string) {
+  const block = id ? toolBlocks.get(id) : undefined;
+  if (!block) {
+    chat.line("  " + short(text, 300), ok ? "c-muted" : "c-error", true);
+    return;
+  }
+  toolBlocks.delete(id);
+  const t = String(text);
+  const lines = t.split("\n");
+  const m = /^exit code: (-?\d+)/.exec(t);
+  const exitOk = ok && m && m[1] === "0";
+  const out = block.out;
+  out.innerHTML = "";
+  if (m) {
+    const head = document.createElement("div");
+    head.className = `tool-exit ${exitOk ? "c-ok" : "c-error"}`;
+    head.textContent = lines[0];
+    out.appendChild(head);
+  }
+  const body = lines.slice(m ? 1 : 0).join("\n").replace(/\n+$/, "");
+  if (body) {
+    const long = lines.length > OUT_COLLAPSE_LINES || t.length > OUT_COLLAPSE_CHARS;
+    if (long) {
+      const det = document.createElement("details");
+      det.className = "tool-out-d";
+      const sum = document.createElement("summary");
+      sum.className = "c-muted m";
+      sum.textContent = `${body.split("\n").length} lines of output`;
+      const pre = document.createElement("pre");
+      pre.textContent = body;
+      det.appendChild(sum);
+      det.appendChild(pre);
+      out.appendChild(det);
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = body;
+      out.appendChild(pre);
+    }
+  }
+  if (atBottomChat()) chat.el.scrollTop = chat.el.scrollHeight;
+}
+
+function atBottomChat(): boolean {
+  return chat.el.scrollHeight - chat.el.scrollTop - chat.el.clientHeight < 8;
 }
 
 function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number }) {
@@ -376,11 +485,11 @@ function renderTurn(t: { prompt: string; task_type: string; messages: any[]; sta
       for (const tc of m.tool_calls ?? []) {
         let args: any = {};
         try { args = JSON.parse(tc.function.arguments || "{}"); } catch { args = { raw: tc.function.arguments }; }
-        chatTool(tc.function.name, typeof args === "object" && args ? args : {});
+        chatTool(tc.function.name, typeof args === "object" && args ? args : {}, "main", tc.id);
       }
     } else if (m.role === "tool") {
       const c = m.content ?? "";
-      chatResult(!c.startsWith("ERROR") && !c.startsWith("DENIED") && !c.startsWith("REJECTED"), c);
+      chatResult(!c.startsWith("ERROR") && !c.startsWith("DENIED") && !c.startsWith("REJECTED"), c, m.tool_call_id);
     }
   }
   chat.line(`-- ${t.status} --`, "c-muted");
@@ -1598,12 +1707,12 @@ function onEvent(ev: AgentEvent) {
     }
     S.blockFirst = false;
   } else if (k === "tool_call") {
-    chatTool(d.name, d.args ?? {}, ev.agent_id);
+    chatTool(d.name, d.args ?? {}, ev.agent_id, d.id);
     log(ev, `${d.name} ${argsSummary(d.name, d.args ?? {})}`, "c-tool");
     const p = String((d.args ?? {}).path ?? "");
     if (d.name === "read_file" && p.toLowerCase().endsWith(".md")) S.pendingDocs.set(d.id ?? "", p);
   } else if (k === "tool_result") {
-    chatResult(!!d.ok, d.text ?? "");
+    chatResult(!!d.ok, d.text ?? "", d.id);
     log(ev, (d.ok ? "ok " : "FAILED ") + (d.text ?? ""), d.ok ? "" : "c-error");
     const doc = S.pendingDocs.get(d.id ?? "");
     if (doc) {

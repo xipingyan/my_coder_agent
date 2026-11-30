@@ -147,7 +147,7 @@ const check = (name, ok, extra = "") => {
   }
   check("code fence: & kept literal (not &amp;)", codeOk);
 
-  // 5) tool lines stay plain mono text (not markdown)
+  // 5) non-run_command tool lines stay plain mono text (not markdown)
   await evalJs(`(() => {
     window.__onEvent({ event: 'tool_call', agent_id: 'main', ts: Date.now()/1000,
       data: { name: 'read_file', args: { path: '/tmp/x.md' }, id: 't1' } });
@@ -160,7 +160,100 @@ const check = (name, ok, extra = "") => {
     return t && !t.querySelector('.md');
   })()`)));
 
-  // 6) textContent still carries the content (other tests rely on it)
+  // 6) run_command: rendered as a tool block with bash-highlighted command
+  await evalJs(`(() => {
+    window.__onEvent({ event: 'tool_call', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', args: { command: 'echo hello && ls -la' }, id: 'cmd1' } });
+    return true;
+  })()`);
+  await wait(300);
+  check("run_command block created", !!(await evalJs(`(() => {
+    const t = document.querySelector('#chat .tool');
+    return t && t.querySelector('.tool-cmd code')
+      && t.querySelector('.tool-cmd').textContent.includes('echo hello');
+  })()`)));
+  check("run_command: bash highlighting applied", !!(await evalJs(`(() => {
+    const c = document.querySelector('#chat .tool .tool-cmd code');
+    return c && c.querySelector('.hljs-built_in');
+  })()`)));
+
+  // 7) run_command result fills the block: exit code colored, output in pane
+  await evalJs(`(() => {
+    window.__onEvent({ event: 'tool_result', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', ok: true, text: 'exit code: 0\\nhello\\ntotal 8', id: 'cmd1' } });
+    return true;
+  })()`);
+  await wait(300);
+  check("result filled into tool block", !!(await evalJs(`(() => {
+    const t = document.querySelector('#chat .tool');
+    return t && t.querySelector('.tool-exit.c-ok')
+      && t.querySelector('.tool-exit').textContent === 'exit code: 0'
+      && t.querySelector('.tool-out pre').textContent.includes('hello');
+  })()`)));
+  check("running placeholder removed", !!(await evalJs(`!document.querySelector('#chat .tool .tool-ph')`)));
+
+  // 8) long command collapses via <details>, summary shows first line
+  const longCmd = Array.from({ length: 5 }, (_, i) => `echo line${i} && sleep 0`).join("\n");
+  await evalJs(`(() => {
+    window.__onEvent({ event: 'tool_call', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', args: { command: ${JSON.stringify(longCmd)} }, id: 'cmd2' } });
+    return true;
+  })()`);
+  await wait(300);
+  check("long command collapsed", !!(await evalJs(`(() => {
+    const d = document.querySelectorAll('#chat .tool-cmd-d');
+    const t = d[d.length - 1];
+    return t && !t.open
+      && t.querySelector('summary').textContent.includes('echo line0')
+      && t.querySelector('summary').textContent.includes('5 lines');
+  })()`)));
+
+  // 9) long output collapses via <details>
+  const longOut = "exit code: 0\n" + Array.from({ length: 20 }, (_, i) => `out line ${i}`).join("\n");
+  await evalJs(`(() => {
+    window.__onEvent({ event: 'tool_result', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', ok: true, text: ${JSON.stringify(longOut)}, id: 'cmd2' } });
+    return true;
+  })()`);
+  await wait(300);
+  check("long output collapsed", !!(await evalJs(`(() => {
+    const d = document.querySelectorAll('#chat .tool-out-d');
+    const t = d[d.length - 1];
+    return t && !t.open
+      && t.querySelector('summary').textContent.includes('20 lines')
+      && t.querySelector('pre').textContent.includes('out line 19');
+  })()`)));
+
+  // 10) failed command: exit code colored as error
+  await evalJs(`(() => {
+    window.__onEvent({ event: 'tool_call', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', args: { command: 'false' }, id: 'cmd3' } });
+    window.__onEvent({ event: 'tool_result', agent_id: 'main', ts: Date.now()/1000,
+      data: { name: 'run_command', ok: true, text: 'exit code: 1', id: 'cmd3' } });
+    return true;
+  })()`);
+  await wait(300);
+  check("non-zero exit code colored as error", !!(await evalJs(`(() => {
+    const els = document.querySelectorAll('#chat .tool .tool-exit');
+    const e = els[els.length - 1];
+    return e && e.classList.contains('c-error') && e.textContent === 'exit code: 1';
+  })()`)));
+
+  // 10b) copy button copies ONLY the command, never the output
+  await evalJs(`(() => {
+    navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); };
+    const btn = document.querySelector('#chat .tool .tool-copy');
+    if (btn) btn.click();
+    return true;
+  })()`);
+  await wait(300);
+  check("copy button copies command only", !!(await evalJs(`(() => {
+    const c = window.__copied;
+    return c === 'echo hello && ls -la';
+  })()`)));
+  check("copied text has no output", !!(await evalJs(`!String(window.__copied).includes('hello\\n')`)));
+
+  // 11) textContent still carries the content (other tests rely on it)
   check("textContent has prompt + reply", !!(await evalJs(`(() => {
     const t = document.getElementById('chat').textContent;
     return t.includes('Prompt Title') && t.includes('bold word') && t.includes('partial bold');

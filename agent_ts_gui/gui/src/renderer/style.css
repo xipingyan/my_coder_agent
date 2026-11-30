@@ -314,6 +314,58 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #chat .md a { color: var(--accent); text-decoration: none; }
 #chat .md a:hover { text-decoration: underline; }
 #chat .md hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+/* run_command blocks: command rendered like a code fence, result in its own
+   pane; <details> collapses long commands / long output */
+#chat .tool {
+  margin: 6px 0; border: 1px solid var(--border);
+  border-left: 3px solid var(--tool); border-radius: 4px;
+  background: var(--code-bg);
+}
+#chat .tool-cmd-wrap { position: relative; }
+#chat .tool-cmd {
+  margin: 0; padding: 6px 10px; padding-right: 44px;
+  overflow-x: auto; white-space: pre;
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+  font-size: 11.5px; line-height: 1.45;
+}
+/* pinned to the wrapper's right edge, so it stays put while the pre scrolls;
+   opaque background so it never blends into / hides the command text */
+#chat .tool-copy {
+  position: absolute; top: 6px; right: 6px;
+  display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 24px; padding: 0;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--panel); color: var(--text-soft);
+  cursor: pointer;
+}
+#chat .tool-copy svg { fill: currentColor; }
+#chat .tool-copy:hover { color: var(--text); background: var(--hover); }
+#chat .tool-copy.bad { color: var(--error); }
+#chat .tool-cmd code { background: none; border: none; padding: 0; }
+#chat .tool-cmd-d { margin: 0; }
+#chat .tool-cmd-d > summary {
+  position: relative;
+  padding: 5px 44px 5px 10px; cursor: pointer; user-select: none;
+  border-bottom: 1px solid var(--row-border);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#chat .tool-cmd-d[open] > summary { border-bottom-color: var(--row-border); }
+#chat .tool-cmd-d[open] .tool-cmd { border-top: none; }
+#chat .tool-out { padding: 4px 10px 6px; }
+#chat .tool-out pre {
+  margin: 4px 0 0; padding: 6px 8px;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+  font-size: 11.5px; line-height: 1.45;
+  background: var(--panel); border: 1px solid var(--row-border); border-radius: 3px;
+  max-height: 260px; overflow-y: auto;
+}
+#chat .tool-out-d > summary {
+  cursor: pointer; user-select: none; padding: 2px 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#chat .tool-exit { font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace; font-size: 11.5px; }
+#chat .tool-ph { color: var(--text-faint); font-style: italic; font-size: 11.5px; }
 /* highlight.js tokens, theme-aware (no external theme file) */
 .hljs-keyword, .hljs-selector-tag, .hljs-meta { color: var(--tool); }
 .hljs-string, .hljs-attr, .hljs-regexp { color: var(--ok); }
