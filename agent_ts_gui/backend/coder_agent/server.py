@@ -50,6 +50,10 @@ ProviderFactory = Optional[Callable[[], LLMProvider]]  # injectable for tests
 # The lock lives in the user's agent dir, NOT next to the executable: a
 # PyInstaller onefile binary unpacks to a temp dir, and the lock must survive
 # across restarts from different install locations.
+# EXEMPTION: the GUI spawns its own backend (env CODER_AGENT_GUI=1). That
+# instance is owned by the GUI (it is killed with the window), so it must NOT
+# be blocked by a standalone server - otherwise a server left running from a
+# previous session makes every GUI start fail with "already running".
 _LOCK_FD: Any = None  # module-level: must stay referenced for the process lifetime
 
 
@@ -57,6 +61,8 @@ def _acquire_single_instance_lock() -> bool:
     """True if this process owns the single-instance lock; False if one is running."""
     global _LOCK_FD
     import os
+    if os.environ.get("CODER_AGENT_GUI") == "1":
+        return True  # GUI-owned backend: no single-instance restriction
     lock_path = Path.home() / ".coder_agent" / "server.lock"
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)

@@ -70,7 +70,13 @@ function startBackend(root: string | null): Promise<string> {
   if (root) args.push("--root", root);
   console.log("[main] starting backend:", bi.cmd, "root =", root);
   return new Promise((resolve, reject) => {
-    const proc = spawn(bi.cmd, args, { cwd: bi.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // CODER_AGENT_GUI: marks this backend as GUI-owned so the server's
+    // single-instance lock does not reject it when a standalone server is
+    // already running (the GUI kills its own backend with the window).
+    const proc = spawn(bi.cmd, args, {
+      cwd: bi.cwd, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CODER_AGENT_GUI: "1" },
+    });
     backend = proc;
     if (quitting) {
       // the app is shutting down (window closed while a restart was in flight):
