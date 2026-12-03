@@ -169,6 +169,7 @@ class Server:
             "test_connection": self.test_connection,
             "context_info": self.context_info,
             "context_estimate": self.context_estimate,
+            "compact_context": self.compact_context,
             "task_types": self.task_types,
             "system_prompt": self.system_prompt,
             "prompt_dumps": self.prompt_dumps,
@@ -426,6 +427,20 @@ class Server:
         e = self._require_engine()
         msgs = e.session.build_messages()
         return {"tokens": e.ctx_mgr.tokens(msgs), "max_tokens": e.config.context.max_tokens}
+
+    def compact_context(self, p: dict) -> dict:
+        """Manually compress the current session context (same algorithm as the automatic
+        compression, runs in a worker thread because the summarizer may call the LLM)."""
+        e = self._require_engine()
+        if self._busy:
+            raise RuntimeError("cannot compact while a turn is running")
+        self._busy = True
+        try:
+            before, after, algorithm = e.compact()
+        finally:
+            self._busy = False
+        return {"ok": True, "before": before, "after": after, "algorithm": algorithm,
+                "max_tokens": e.config.context.max_tokens}
 
     def task_types(self, p: dict) -> dict:
         e = self._require_engine()

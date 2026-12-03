@@ -136,6 +136,9 @@ const S = {
   mode: 0, // 0 = single agent, 1 = plan & subtasks
   busy: false,
   ctxMax: 131072,
+  ctxTokens: 0,
+  ctxExact: false,
+  compacting: false,
   compressThreshold: 0.95,
   compressTarget: 0.5,
   config: null as Record<string, any> | null,
@@ -225,6 +228,9 @@ function setCtxBar(tokens: number, max: number, exact: boolean) {
   $("ctx-text").textContent = tokens
     ? `context ${mark}${fmtTok(tokens)} / ${fmtTok(max)} (${pct}%)`
     : `context 0 / ${fmtTok(max)}`;
+  S.ctxTokens = tokens;
+  S.ctxExact = exact;
+  updateCompactBtn();
   $("ctx-bar").title =
     `Current cache length: ${tokens.toLocaleString()} tokens (${exact ? "reported by the server" : "local estimate"})\n` +
     `Configured maximum (context.max_tokens): ${max.toLocaleString()}\n` +
@@ -270,6 +276,42 @@ async function refreshServerInfo() {
   btn.title = tip.join("\n");
 }
 
+function updateCompactBtn() {
+  const btn = $("compact-btn") as HTMLButtonElement;
+  const over = S.ctxTokens >= S.ctxMax * S.compressThreshold;
+  btn.disabled = S.busy || S.compacting || !S.root || S.ctxTokens === 0;
+  btn.classList.toggle("busy", S.compacting);
+  btn.title = S.compacting
+    ? "Compacting context…"
+    : `Compact context now (summarise the older history to free up space)\n` +
+      `Current: ${S.ctxTokens.toLocaleString()} / ${S.ctxMax.toLocaleString()} tokens` +
+      (over ? "\nWARNING: at/above the automatic compression threshold." : "") +
+      (S.ctxTokens === 0 ? "\nNothing to compact (empty session)." : "");
+}
+
+async function compactContext() {
+  if (S.busy || S.compacting) return;
+  const est = S.ctxExact ? "" : "~";
+  const ok = await confirmModal("Compact context",
+    `Summarise the older history now to free up context space?\n\n` +
+    `Current: ${est}${S.ctxTokens.toLocaleString()} / ${S.ctxMax.toLocaleString()} tokens` +
+    ` (automatic compression starts at ${Math.round(S.compressThreshold * 100)}%).\n` +
+    `This calls the model once and takes a few seconds.`);
+  if (!ok) return;
+  S.compacting = true;
+  updateCompactBtn();
+  chat.line(`\n[compact: summarising older context…]`, "c-warn");
+  const r = await call("compact_context");
+  S.compacting = false;
+  if (r && r.__error) {
+    chat.line(`\n[compact failed] ${r.__error}`, "c-error");
+  } else {
+    setCtxBar(r.after, r.max_tokens, false);
+  }
+  updateCompactBtn();
+  void refreshContextEstimate();
+}
+
 // ------------------------------------------------------------------ toolbar
 function setBusy(busy: boolean) {
   S.busy = busy;
@@ -277,6 +319,7 @@ function setBusy(busy: boolean) {
   ($("resend-btn") as HTMLButtonElement).disabled = busy;
   ($("stop-btn") as HTMLButtonElement).disabled = !busy;
   ($("input") as HTMLTextAreaElement).readOnly = busy;
+  updateCompactBtn();
 }
 
 function reloadTaskTypes() {
@@ -305,6 +348,8 @@ async function openProject(root: string, sessionId: string | null = null) {
   S.compressThreshold = r.config?.context?.compress_threshold ?? 0.95;
   S.compressTarget = r.config?.context?.compress_target ?? 0.5;
   S.config = r.config;
+  S.ctxTokens = 0;
+  S.ctxExact = false;
   let saved = savedProjectFor(r.root);
   if (!saved) {
     // a project opened outside the dialog (e.g. --root at boot): remember it
@@ -2052,6 +2097,7 @@ $("effort-combo").addEventListener("change", (e) => {
   S.effort = (e.target as HTMLSelectElement).value;
 });
 $("server-ctx-btn").addEventListener("click", refreshServerInfo);
+$("compact-btn").addEventListener("click", compactContext);
 $("new-session-btn").addEventListener("click", async () => {
   if (S.busy || !S.root) return;
   const r = await call("new_session");

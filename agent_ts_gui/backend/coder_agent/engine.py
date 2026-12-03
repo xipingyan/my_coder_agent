@@ -183,6 +183,41 @@ class Engine:
         finally:
             self._lock.release()
 
+    # ---------------------------------------------------------- compaction
+    def compact(self) -> tuple[int, int, str]:
+        """Manually compress the session context. Returns (before, after, algorithm)."""
+        if self._lock.locked():
+            raise RuntimeError("cannot compact while a turn is running")
+        path = self.session.path()
+        if not path:
+            raise RuntimeError("no turns to compact")
+        # Build full message list (with system prompt) for the compression algorithm
+        system = PromptBuilder(self.root, self.task_types, self.sections).build(
+            self.task_types.get("general"))
+        msgs = [{"role": "system", "content": system}, *self.session.build_messages()]
+        provider = self._provider_override or create_provider(self.config)
+        cancel = self.cancel_event
+
+        def _summarize(m: list[dict]) -> str:
+            self.bus.emit("status", state="waiting_model", detail="summarising old context")
+            return provider.complete(m, cancel, thinking=False, max_tokens=1500)
+
+        self.bus.emit("status", state="waiting_model", detail="compressing context")
+        new_msgs, info = self.ctx_mgr.compress(msgs, None, _summarize)
+        # Strip system messages from the result for storage
+        new_no_system = [m for m in new_msgs if m.get("role") != "system"]
+        # Update the last turn on the active path: the compressed history becomes
+        # its base and its own messages move to the archive (display only), exactly
+        # like the on_compact callback of a running turn.
+        last = path[-1]
+        last.archive.extend(last.messages)
+        last.messages = []
+        last.base_messages = new_no_system
+        self.session.save()
+        self.bus.emit("context_compressed", before=info.before, after=info.after, algorithm=info.algorithm)
+        self.bus.emit("status", state="idle", detail="")
+        return info.before, info.after, info.algorithm
+
     # ------------------------------------------------------ rewind / edit
     def rewind(self, turn_id: str, keep_branch: bool = False) -> tuple[list[str], bool]:
         """Undo ``turn_id`` and later turns. Returns (restored_files, has_unrevertable_commands)."""

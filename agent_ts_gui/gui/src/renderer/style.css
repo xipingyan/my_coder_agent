@@ -497,6 +497,11 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 }
 #ctx-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--fill); }
 #ctx-text { position: relative; display: block; text-align: center; line-height: 15px; font-size: 11px; }
+#compact-btn { padding: 1px 4px; color: var(--muted); line-height: 1; }
+#compact-btn:hover { color: var(--text); }
+#compact-btn:disabled { color: var(--text-disabled); cursor: default; }
+#compact-btn:disabled:hover { background: transparent; }
+#compact-btn.busy { color: var(--warn); }
 
 /* --------------------------------------------------------- context menu */
 #ctxmenu {
