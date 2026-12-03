@@ -44,6 +44,37 @@ from .session import Session
 
 ProviderFactory = Optional[Callable[[], LLMProvider]]  # injectable for tests
 
+# One server per machine: the launcher scripts (coder-agent-server.sh/.bat) also
+# check pidfile/port, but the lock here is the authoritative guard - it also
+# stops a second instance started directly from the binary (or on another port).
+# The lock lives in the user's agent dir, NOT next to the executable: a
+# PyInstaller onefile binary unpacks to a temp dir, and the lock must survive
+# across restarts from different install locations.
+_LOCK_FD: Any = None  # module-level: must stay referenced for the process lifetime
+
+
+def _acquire_single_instance_lock() -> bool:
+    """True if this process owns the single-instance lock; False if one is running."""
+    global _LOCK_FD
+    import os
+    lock_path = Path.home() / ".coder_agent" / "server.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            if not os.path.getsize(str(lock_path)):
+                os.write(fd, str(os.getpid()).encode())  # locking needs a non-empty range
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 4)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_FD = fd  # keep the fd open (and referenced) for the whole process
+        return True
+    except (OSError, BlockingIOError):
+        return False
+
 
 # --------------------------------------------------------------- async asks
 class _Pending:
@@ -776,6 +807,14 @@ def run(argv: list[str], provider_factory: ProviderFactory = None) -> int:
     # A server reachable from other machines must not run unauthenticated: the
     # token is the only thing standing between a LAN peer and full control of
     # the agent (it can run commands and write files as the server user).
+    # One server per machine: if a previous instance is still running, say so
+    # and exit (the launcher scripts print the same hint for their pidfile path).
+    if not _acquire_single_instance_lock():
+        print("coder-agent-server already running (lock at "
+              f"{Path.home() / '.coder_agent' / 'server.lock'}); one server per machine, stop it first",
+              file=sys.stderr, flush=True)
+        return 1
+
     if args.host not in ("127.0.0.1", "localhost") and not args.token:
         print("WARNING: binding to a non-loopback interface without --token. "
               "Anyone on the network can drive this agent. Use --token <secret> "

@@ -82,7 +82,8 @@ class Pane {
     if (mono) span.classList.add("m");
     span.textContent = text;
     this.el.appendChild(span);
-    if (atBottom) this.el.scrollTop = this.el.scrollHeight;
+    if (this.el === chat.el) pinChatBottom();
+    else if (atBottom) this.el.scrollTop = this.el.scrollHeight;
   }
   line(text = "", cls = "", mono = false) {
     this.write(text + "\n", cls, mono);
@@ -90,13 +91,14 @@ class Pane {
   // A markdown block: a <div class="md"> that is re-rendered from the
   // accumulated raw text on every append (used for streaming replies).
   mdBlock(): { append: (text: string) => void; el: HTMLElement } {
-    const atBottom = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 8;
     const div = document.createElement("div");
     div.className = "md";
     let acc = "";
     const render = () => {
       div.innerHTML = mdToHtml(acc);
-      if (atBottom) this.el.scrollTop = this.el.scrollHeight;
+      if (this.el === chat.el) pinChatBottom();
+      else if (this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 8)
+        this.el.scrollTop = this.el.scrollHeight;
     };
     this.el.appendChild(div);
     render();
@@ -121,6 +123,32 @@ class Pane {
 }
 
 const chat = new Pane($("chat"));
+// "pinned to bottom" flag for the chat, driven by USER intent only:
+// wheel/touch/keys unpinned it, scrolling back to the bottom re-pins it.
+// Measuring the gap after an append is unreliable — the browser clamps
+// scrollTop asynchronously after a layout change, so a synchronous check
+// sees a stale scrollTop (e.g. still 0) and would freeze auto-scroll as
+// soon as content overflows.
+let chatPinned = true;
+(window as any).__chatPinned = () => chatPinned; // for CDP tests
+// force layout before assigning scrollTop: assigning to the pre-layout
+// scrollHeight gets clamped to the old max, leaving the view one frame
+// behind whenever the append grew the content
+function pinChatBottom() {
+  if (!chatPinned) return;
+  void chat.el.offsetHeight;
+  chat.el.scrollTop = chat.el.scrollHeight;
+}
+{
+  const gap = () => chat.el.scrollHeight - chat.el.scrollTop - chat.el.clientHeight;
+  chat.el.addEventListener("wheel", () => { chatPinned = gap() < 8; }, { passive: true });
+  chat.el.addEventListener("touchmove", () => { chatPinned = gap() < 8; }, { passive: true });
+  chat.el.addEventListener("keydown", (e) => {
+    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) chatPinned = false;
+    if (["ArrowDown", "PageDown", "End"].includes(e.key)) chatPinned = gap() < 8;
+  });
+  chat.el.addEventListener("scroll", () => { if (gap() < 8) chatPinned = true; });
+}
 const activity = new Pane($("tab-activity"));
 const thinking = new Pane($("tab-thinking"));
 const commands = new Pane($("tab-commands"));
@@ -510,12 +538,9 @@ function chatResult(ok: boolean, text: string, id?: string) {
       out.appendChild(pre);
     }
   }
-  if (atBottomChat()) chat.el.scrollTop = chat.el.scrollHeight;
+  pinChatBottom();
 }
 
-function atBottomChat(): boolean {
-  return chat.el.scrollHeight - chat.el.scrollTop - chat.el.clientHeight < 8;
-}
 
 function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number }) {
   chat.line(`\nYou  [${t.task_type}]${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");

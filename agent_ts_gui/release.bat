@@ -76,6 +76,13 @@ echo   )
 echo )
 echo set PORT=%%2
 echo if "%%PORT%%"=="" set PORT=8931
+echo rem port already held (e.g. pidfile was lost): refuse to start a second server
+echo powershell -NoProfile -Command "if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port %%PORT%% -InformationLevel Quiet)) { exit 0 }; exit 1" ^>nul
+echo if not errorlevel 1 (
+echo   echo port %%PORT%% is already in use - another server (or program) is holding it. 1^>^&2
+echo   echo run "coder-agent-server.bat stop" first, or start on another port: coder-agent-server.bat start %%PORT%%1 1^>^&2
+echo   exit /b 1
+echo )
 echo set TOKEN=%%3
 echo if "%%TOKEN%%"=="" if exist "%%~dp0coder-agent-server.token" (
 echo   set /p TOKEN=<"%%~dp0coder-agent-server.token"

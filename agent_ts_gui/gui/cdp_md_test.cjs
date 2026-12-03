@@ -147,6 +147,55 @@ const check = (name, ok, extra = "") => {
   }
   check("code fence: & kept literal (not &amp;)", codeOk);
 
+  // 4d) auto-scroll: while streaming (including code fences) the chat must
+  // stay pinned to the bottom on every append. Regression: mdBlock used to
+  // capture atBottom once at creation, so a height jump from a code block
+  // froze the scroll for the rest of the reply. (Assert scrollTop ===
+  // scrollHeight right after each append: the gap is only meaningful after
+  // layout, and the browser clamps scrollTop asynchronously.)
+  await evalJs(`(() => {
+    const chat = document.getElementById('chat');
+    chat.scrollTop = chat.scrollHeight; // ensure pinned before streaming
+    window.__onEvent({ event: 'turn_started', agent_id: 'main', ts: Date.now()/1000,
+      data: { prompt: 'scroll test' } });
+    const fence = String.fromCharCode(96) + String.fromCharCode(96) + String.fromCharCode(96);
+    let stuck = 0;
+    for (let i = 0; i < 30; i++) {
+      const chunk = i < 5
+        ? '\\n\\n' + fence + 'python\\nline ' + i + '\\n' + fence + '\\n' // code fence appears mid-stream
+        : '\\n\\nmore paragraph text ' + i + ' to grow the height\\n';
+      window.__onEvent({ event: 'content_delta', agent_id: 'main', ts: Date.now()/1000,
+        data: { text: chunk } });
+      // scrollTop is clamped to scrollHeight - clientHeight, so assert the
+      // gap instead of equality
+      if (chat.scrollHeight - chat.scrollTop - chat.clientHeight > 8) stuck++;
+    }
+    window.__scrollStuck = stuck;
+    return true;
+  })()`);
+  check("streaming stays pinned to bottom (incl. code fence)",
+    (await evalJs(`window.__scrollStuck === 0`)));
+  check("pinned flag still true after streaming", (await evalJs(`window.__chatPinned()`)));
+
+  // 4e) user intent: wheeling up unpins (no auto-scroll), wheeling back to
+  // the bottom re-pins
+  await evalJs(`(() => {
+    const chat = document.getElementById('chat');
+    chat.scrollTop = 0;
+    chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+    window.__unpinned = !window.__chatPinned();
+    window.__onEvent({ event: 'content_delta', agent_id: 'main', ts: Date.now()/1000,
+      data: { text: '\\n\\nshould not auto-scroll' } });
+    window.__noJump = chat.scrollTop === 0;
+    chat.scrollTop = chat.scrollHeight;
+    chat.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true }));
+    window.__repinned = window.__chatPinned();
+    return true;
+  })()`);
+  check("wheel up unpins", (await evalJs(`window.__unpinned`)));
+  check("unpinned: no auto-scroll", (await evalJs(`window.__noJump`)));
+  check("wheel to bottom re-pins", (await evalJs(`window.__repinned`)));
+
   // 5) non-run_command tool lines stay plain mono text (not markdown)
   await evalJs(`(() => {
     window.__onEvent({ event: 'tool_call', agent_id: 'main', ts: Date.now()/1000,
