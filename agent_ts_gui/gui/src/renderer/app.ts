@@ -1165,12 +1165,19 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
   // the dialog may be opened while the backend is still starting / reconnecting
   // (boot, local<->remote switch): queue these RPCs until the socket is ready,
   // otherwise the Server/Model fields render empty and Save fails.
-  const strategiesR = await call("context_strategies", {}, { waitReady: true });
-  const strategies: string[] = (strategiesR && !strategiesR.__error) ? strategiesR.strategies : ["summarize", "truncate"];
+  // But when the backend is DOWN (e.g. remote server unreachable) the RPCs can
+  // never succeed - waiting would leave the dialog open for 35s with no
+  // feedback. Open immediately and use the built-in fallbacks instead.
+  const backendReady = !backendDown && !!(await window.api.getBackendUrl().catch(() => null));
+  let strategies: string[] = ["summarize", "truncate"];
+  if (backendReady) {
+    const strategiesR = await call("context_strategies", {}, { waitReady: true });
+    if (strategiesR && !strategiesR.__error) strategies = strategiesR.strategies;
+  }
   // no project open yet: fall back to the built-in defaults so the Server /
   // Model fields are editable (saving then writes the user-wide config only)
   let base = S.config;
-  if (!base) {
+  if (!base && backendReady) {
     const d = await call("default_config", {}, { waitReady: true });
     base = (d && !d.__error) ? d : null;
   }
@@ -2614,13 +2621,20 @@ initInputSplitter();
 // ------------------------------------------------------------------- boot
 let backendDown = false;
 
-function showBackendBanner(code: number | null) {
+async function showBackendBanner(code: number | null) {
   backendDown = true;
   setBusy(false);
   if (document.getElementById("backend-banner")) return; // never stack two banners
   const bar = document.createElement("div");
   bar.id = "backend-banner";
-  bar.innerHTML = `Backend process exited (code=${code}). <button class="primary restart">Restart backend</button>`;
+  // remote mode: no local process died - the remote server is unreachable
+  const mode = await window.api.getConnMode().catch(() => "local");
+  if (mode === "remote") {
+    const c = await window.api.getConnection().catch(() => null);
+    bar.innerHTML = `Cannot connect to remote server${c ? ` (${c.host}:${c.port})` : ""}. <button class="primary restart">Retry connection</button>`;
+  } else {
+    bar.innerHTML = `Backend process exited (code=${code}). <button class="primary restart">Restart backend</button>`;
+  }
   bar.querySelector(".restart")!.addEventListener("click", async () => {
     // remove the banner first: while the restart is in flight the main process
     // sends "backend-url", and the onBackendUrl listener must not race with us
