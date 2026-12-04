@@ -45,8 +45,9 @@ function check(label, ok) {
   const rows = await evalJs("[...document.querySelectorAll('#modal .projrow .pname')].map(e => e.textContent)");
   check("auto-opened project is in the list", rows.some((n) => n.includes("agent_ts_gui")));
 
-  // 3) local mode: "+ Add project..." uses the native folder picker (mocked via
-  // the __pickDirectory hook); the remote dir browser is covered by cdp_remote_test
+  // 3) local mode: "+ Add project..." opens the path input modal (validated via
+  // list_dir, Browse... uses the native picker); the remote dir browser is
+  // covered by cdp_remote_test
   await evalJs("document.querySelector('#modal .yes').click()"); // close projects dialog
   await wait(200);
   const add = await evalJs(`(async () => {
@@ -55,17 +56,23 @@ function check(label, ok) {
     await new Promise(r => setTimeout(r, 200));
     document.querySelector('#modal .add-project').click();
     await new Promise(r => setTimeout(r, 500));
-    // the name input modal must be up (native picker was mocked, no browser rows)
+    // the path input modal must be up; type a path and press Add
+    const pathUp = !!document.querySelector('.modal-backdrop.stacked .lpath');
+    const i = document.querySelector('.modal-backdrop.stacked .lpath');
+    i.value = "/tmp";
+    i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise(r => setTimeout(r, 800));
+    // the name input modal must be up (no remote dir browser rows)
     const promptUp = !!document.querySelector('.modal-backdrop.stacked .pinput');
     const hasBrowser = !!document.querySelector('#modal .pathbar');
     document.querySelector('.modal-backdrop.stacked .pno')?.click()
       ?? document.querySelector('.modal-backdrop.stacked .no')?.click();
     await new Promise(r => setTimeout(r, 200));
     document.querySelector('#modal .yes').click();
-    return JSON.stringify({ promptUp, hasBrowser });
+    return JSON.stringify({ pathUp, promptUp, hasBrowser });
   })()`);
   const a = JSON.parse(add);
-  check("local mode: add uses native picker (name prompt, no dir browser)", a.promptUp && !a.hasBrowser);
+  check("local mode: add uses path input (name prompt, no dir browser)", a.pathUp && a.promptUp && !a.hasBrowser);
 
   cdp.close();
   await killApp(app);

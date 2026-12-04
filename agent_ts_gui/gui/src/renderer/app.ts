@@ -2357,6 +2357,72 @@ function addRemoteProject(): Promise<string | null> {
   });
 }
 
+// local "add project": a text input (the fast path - most users know the
+// path, and it is friendlier on Linux than the native dialog) validated
+// through the list_dir RPC (which also expands ~), with the native folder
+// picker as a "Browse..." fallback.
+function addLocalProject(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const bd = document.createElement("div");
+    bd.className = "modal-backdrop stacked show";
+    bd.innerHTML =
+      `<div class="modal prompt"><div class="head">Add project (on this machine)</div>` +
+      `<div class="body"><div class="field"><input type="text" class="lpath" placeholder="/path/to/project"/></div>` +
+      `<div class="tip" style="font-size:11px;color:var(--text-soft2);margin-top:6px">Path on this machine (~ is expanded). ` +
+      `Or use Browse... for the native folder dialog.</div>` +
+      `<div class="msg"></div></div>` +
+      `<div class="foot"><button class="browse">Browse...</button><span class="flex1"></span>` +
+      `<button class="no">Cancel</button><button class="primary yes">Add</button></div></div>`;
+    document.body.appendChild(bd);
+    const input = bd.querySelector<HTMLInputElement>(".lpath")!;
+    const msg = bd.querySelector(".msg")!;
+    const addBtn = bd.querySelector(".yes") as HTMLButtonElement;
+    const browseBtn = bd.querySelector(".browse") as HTMLButtonElement;
+    input.focus();
+    let busy = false;
+    const close = () => { bd.remove(); };
+
+    async function validate(): Promise<string | null> {
+      const raw = input.value.trim();
+      if (!raw) { msg.className = "msg err"; msg.textContent = "Enter a path first."; return null; }
+      const r = await call("list_dir", { path: raw });
+      if (r && r.__error) {
+        msg.className = "msg err";
+        msg.textContent = `Not a directory on this machine: ${raw}\n${r.__error}`;
+        return null;
+      }
+      msg.className = "msg"; msg.textContent = "";
+      return r.path;
+    }
+
+    async function doAdd() {
+      if (busy) return;
+      busy = true;
+      addBtn.disabled = true;
+      addBtn.textContent = "Checking...";
+      const dir = await validate();
+      busy = false;
+      addBtn.disabled = false;
+      addBtn.textContent = "Add";
+      if (!dir) return;
+      close();
+      resolve(dir);
+    }
+    addBtn.addEventListener("click", () => void doAdd());
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") void doAdd(); });
+    browseBtn.addEventListener("click", async () => {
+      browseBtn.disabled = true;
+      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
+      // the native picker, which a headless test cannot drive.
+      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
+      const dir = await pick();
+      browseBtn.disabled = false;
+      if (dir) input.value = dir;
+    });
+    bd.querySelector(".no")!.addEventListener("click", () => { close(); resolve(null); });
+  });
+}
+
 // remote directory browser: a simple path bar + entry list via the list_dir RPC
 function browseRemoteDir(initial: string): Promise<string | null> {
   return new Promise((resolve) => {
@@ -2418,7 +2484,7 @@ async function projectsDialog(): Promise<void> {
     `<button class="rename">Rename</button><button class="del">Delete</button></div>` +
     `<div class="tip" style="font-size:11px;color:var(--text-soft2)">${remoteMode
       ? "Projects live on the machine the agent server runs on (type the path, e.g. ~/mygitee/tmp). "
-      : "Projects live on this machine (native folder dialog). "}Projects are remembered by name.</div></div>` +
+      : "Projects live on this machine (type the path, e.g. ~/mygitee/tmp, or Browse...). "}Projects are remembered by name.</div></div>` +
     `<div class="foot"><button class="open">Open</button><span class="flex1"></span><button class="primary yes">Close</button></div>`;
   const listEl = modal.querySelector(".projlist")!;
   const msg = modal.querySelector(".msg")!;
@@ -2455,20 +2521,12 @@ async function projectsDialog(): Promise<void> {
     void openProjectNamed(selected.name, selected.mode, selected.path);
   });
 
-  // add a project for the current connection mode: native folder picker in
-  // local mode, path text input (validated via list_dir, with the directory
-  // browser as fallback) in remote mode. The saved project's mode is the
+  // add a project for the current connection mode: a path text input in both
+  // modes (validated via list_dir, with the native folder picker / directory
+  // browser as "Browse..." fallback). The saved project's mode is the
   // connection mode, so it only shows in the matching dialog.
   modal.querySelector(".add-project")!.addEventListener("click", async () => {
-    let dir: string | null = null;
-    if (remoteMode) {
-      dir = await addRemoteProject();
-    } else {
-      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
-      // the native picker, which a headless test cannot drive.
-      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
-      dir = await pick();
-    }
+    const dir = remoteMode ? await addRemoteProject() : await addLocalProject();
     if (!dir) return;
     const name = await promptModal("Project name:", dir.split(/[\\/]/).filter(Boolean).pop() ?? dir);
     if (!name) return;

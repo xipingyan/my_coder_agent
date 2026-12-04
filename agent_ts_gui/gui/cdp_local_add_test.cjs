@@ -32,20 +32,33 @@ function check(label, ok) {
     await wait(500);
   }
 
-  // mock the native folder picker, open the dialog, click "+ Local project..."
   await evalJs(`localStorage.setItem("coder-agent.projects", JSON.stringify([]))`);
   // window.api is a contextBridge proxy: assigning to it silently fails, so the
-  // app exposes a __pickDirectory test hook (see window.__onEvent).
+  // app exposes a __pickDirectory test hook for Browse... (see window.__onEvent).
   await evalJs(`window.__pickDirectory = () => Promise.resolve(${JSON.stringify(ROOT_B)})`);
   await evalJs("document.getElementById('root-label').click()");
   await wait(300);
   await evalJs("document.querySelector('#modal .add-project').click()");
   await wait(300);
 
+  // the path input modal must be up; a non-existent path must report an error
+  // and keep the modal open
+  const pathModalUp = await evalJs("!!document.querySelector('.modal-backdrop.stacked .lpath')");
+  check("path input modal appears after clicking add project", pathModalUp);
+  await evalJs(`(() => { const i = document.querySelector('.modal-backdrop.stacked .lpath'); i.value = ${JSON.stringify(ROOT_B + "_no_such_dir")}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  await wait(600);
+  const errMsg = await evalJs("document.querySelector('.modal-backdrop.stacked .msg')?.textContent ?? ''");
+  const stillOpen = await evalJs("!!document.querySelector('.modal-backdrop.stacked .lpath')");
+  check("non-existent path reports an error and stays open", stillOpen && errMsg.includes("Not a directory"));
+
+  // now type the real path and press Add (validated via the list_dir RPC)
+  const input = await evalJs(`(() => { const i = document.querySelector('.modal-backdrop.stacked .lpath'); i.value = ${JSON.stringify(ROOT_B)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  await wait(600);
+
   // the name input modal must be up (previously window.prompt returned null and
   // the project was silently dropped)
   const promptUp = await evalJs("!!document.querySelector('.modal-backdrop.stacked .pinput')");
-  check("name input modal appears after picking a folder", promptUp);
+  check("name input modal appears after adding a path", promptUp);
 
   // accept the pre-filled name (Enter)
   await evalJs(`document.querySelector('.modal-backdrop.stacked .pinput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
