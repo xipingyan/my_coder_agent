@@ -712,13 +712,10 @@ fieldset.grp legend { font-weight: bold; padding: 0 6px; }
 .modal.dumps .dview { flex: 1; overflow: auto; }
 .modal.dumps .dview pre { margin: 0; padding: 8px; background: var(--code-bg); border-radius: 4px; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
 
-/* backend-down banner */
+/* backend-down banner: a normal flex item inserted between the title bar and
+   the toolbar (pushes the toolbar down) so it never covers the Settings button */
 #backend-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 300;
+  flex: none;
   background: var(--error);
   color: #fff;
   padding: 8px 14px;

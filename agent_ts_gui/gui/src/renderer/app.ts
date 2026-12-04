@@ -2745,7 +2745,10 @@ async function showBackendBanner(code: number | null) {
     S.pendingRoot = null;
     if (r) await openProject(r);
   });
-  document.body.appendChild(bar);
+  // insert between the title bar and the toolbar: the banner must push the
+  // toolbar down instead of covering it (covering it hid the Settings button
+  // and made it unreachable while the remote server was down)
+  $("toolbar").before(bar);
 }
 
 let bootDone = false; // boot() owns backend-exit handling until it finishes
