@@ -505,7 +505,7 @@ function chatResult(ok: boolean, text: string, id?: string) {
     chat.line("  " + short(text, 300), ok ? "c-muted" : "c-error", true);
     return;
   }
-  toolBlocks.delete(id);
+  if (id) toolBlocks.delete(id);
   const t = String(text);
   const lines = t.split("\n");
   const m = /^exit code: (-?\d+)/.exec(t);
@@ -2507,7 +2507,7 @@ async function projectsDialog(): Promise<void> {
 
   function render() {
     listEl.innerHTML = list.map((p, i) =>
-      `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}">` +
+      `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}" title="Double-click to open">` +
       `<span class="pname">${esc(p.name)}${p.name === last ? "  (last)" : ""}</span>` +
       `<span class="pmode">${p.mode}</span><span class="ppath">${esc(p.path)}</span></div>`).join("");
   }

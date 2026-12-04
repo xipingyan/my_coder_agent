@@ -26,5 +26,5 @@ contextBridge.exposeInMainWorld("api", {
   winToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke("win-toggle-maximize"),
   winIsMaximized: (): Promise<boolean> => ipcRenderer.invoke("win-is-maximized"),
   winClose: (): Promise<void> => ipcRenderer.invoke("win-close"),
-  openExternal: (url: string): void => shell.openExternal(url),
+  openExternal: async (url: string): Promise<void> => shell.openExternal(url),
 });
