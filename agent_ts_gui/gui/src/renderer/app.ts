@@ -1591,6 +1591,21 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       const btn = modal.querySelector(".yes") as HTMLButtonElement;
       btn.disabled = true;
       try {
+        // persist the connection (Remote server tab) too: Save must not only
+        // save the LLM config, otherwise a mode change (local<->remote) is
+        // lost when the dialog closes without "Apply & reconnect"
+        const cConn: { mode: "local" | "remote"; host: string; port: number; token: string } = {
+          mode: (cPage.querySelector(".c-mode") as HTMLSelectElement).value as "local" | "remote",
+          host: (cPage.querySelector(".c-host") as HTMLInputElement).value.trim() || "127.0.0.1",
+          port: Number((cPage.querySelector(".c-port") as HTMLInputElement).value) || 8931,
+          token: (cPage.querySelector(".c-token") as HTMLInputElement).value,
+        };
+        const cr = await window.api.setConnection({ ...cConn, root: S.root });
+        // the new connection is persisted to disk even when the (re)connect
+        // fails (e.g. remote server unreachable): it is used at next start, so
+        // warn on the connection page but still save the LLM config
+        if (!cr.ok) showMsg(cPage, false, `saved, but reconnect failed: ${String(cr.error)}`);
+        void refreshRemoteLabel();
         const r = await call("save_config", { config: collect() });
         if (r && r.__error) throw new Error(String(r.__error));
         for (const [name, text] of dirtyPrompts) await call("save_prompt", { name, text });
