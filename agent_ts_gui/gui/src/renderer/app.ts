@@ -1161,6 +1161,21 @@ async function openDumpsDialog(): Promise<void> {
   void load();
 }
 
+// built-in defaults mirroring backend AppConfig (config.py): used as the
+// dialog base when the backend is down (e.g. remote server unreachable and no
+// project was ever opened), so the fields render and Save produces a complete
+// config the backend will accept.
+const DEFAULT_SETTINGS = {
+  server: { provider: "openai_compat", base_url: "http://127.0.0.1:11434/v1", api_key: "EMPTY", model: "qwen3.8-27b", timeout: 900, connect_timeout: 10, bypass_proxy: true },
+  thinking: { effort: "medium", send_effort: true, enable_thinking: null, token_budget: null, max_think_chars: 0, extra_body: {} },
+  sampling: { temperature: 0.6, top_p: 0.95, max_tokens: null },
+  context: { max_tokens: 131072, compress_threshold: 0.95, compress_target: 0.6, algorithm: "summarize", keep_recent_units: 10, tool_output_max_chars: 12000 },
+  agent: { max_steps: 120, parallelism: 1, loop_limit: 3, auto_skills: true, failure_hint_after: 2, gdb_hint_after: 4 },
+  orchestrator: { max_subtasks: 8, subtask_max_steps: 20, planner_thinking: false, doc_analysis: true, confirm_each_stage: true },
+  paths: { project_root: "", prompt_dirs: [] },
+  debug: { prompt_dump: false },
+};
+
 async function settingsDialog(initialTab = "model"): Promise<boolean> {
   // the dialog may be opened while the backend is still starting / reconnecting
   // (boot, local<->remote switch): queue these RPCs until the socket is ready,
@@ -1181,6 +1196,7 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     const d = await call("default_config", {}, { waitReady: true });
     base = (d && !d.__error) ? d : null;
   }
+  if (!base) base = DEFAULT_SETTINGS;
   return new Promise((resolve) => {
     const modal = $("modal");
     modal.className = "modal wide anchored";
@@ -1428,7 +1444,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       } else {
         showMsg(cPage, true, "No change.");
       }
-      // close the dialog: the connection is applied and saved (or unchanged)
+      // close the dialog: the connection is applied and saved (or unchanged).
+      // If the dialog was opened while the backend was down (fields rendered
+      // from the built-in defaults), the reconnected backend re-opens the
+      // project, which re-reads the real config - so the next time Settings is
+      // opened the fields show the saved values.
       void refreshRemoteLabel();
       setTimeout(() => done(false), r.reconnected ? 400 : 1200);
     });
