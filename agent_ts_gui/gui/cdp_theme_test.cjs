@@ -1,8 +1,26 @@
 // Theme smoke test: default light, switch dark/solarized via Settings > Appearance, persistence across reload.
 const { spawnApp, killApp, getWsUrl, connectCdp, wait } = require("./cdp_test_lib.cjs");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
-const app = spawnApp({ root: process.env.TEST_ROOT || path.resolve(__dirname, ".."), onLog: (d) => process.stderr.write(`[app] ${d}`) });
+// isolated HOME: the theme now persists in ~/.coder_agent/config_settings_remote_server.json
+const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-cdp-theme-"));
+const settingsFile = path.join(fakeHome, ".coder_agent", "config_settings_remote_server.json");
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile, "utf8")); } catch { return null; }
+}
+function writeSettings(patch) {
+  const cur = readSettings() || {};
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...cur, ...patch }));
+}
+
+const app = spawnApp({
+  root: process.env.TEST_ROOT || path.resolve(__dirname, ".."),
+  env: { HOME: fakeHome, USERPROFILE: fakeHome },
+  onLog: (d) => process.stderr.write(`[app] ${d}`),
+});
 
 let failed = false;
 function check(name, cond) {
@@ -48,7 +66,8 @@ function check(name, cond) {
   check("dark body bg rgb(30,30,30)", (await bg()) === "rgb(30, 30, 30)");
   check("dark panel rgb(37,37,38)",
     (await evalJs("getComputedStyle(document.getElementById('toolbar')).backgroundColor")) === "rgb(37, 37, 38)");
-  check("dark persisted", (await evalJs("localStorage.getItem('agent_ts_gui.theme')")) === "dark");
+  await wait(300); // let the IPC write land
+  check("dark persisted in the settings file", (readSettings() || {}).theme === "dark");
 
   // 3) solarized
   await evalJs("(()=>{const s=document.querySelector('.theme-sel'); s.value='solarized'; s.dispatchEvent(new Event('change'));})()");
@@ -64,8 +83,8 @@ function check(name, cond) {
   await evalJs("document.querySelector('.settings .close-x').click()");
   await wait(200);
 
-  // 5) persistence across reload: set dark, reload, check
-  await evalJs("localStorage.setItem('agent_ts_gui.theme','dark');");
+  // 5) persistence across reload: ensure the file says "dark", reload, check
+  writeSettings({ theme: "dark" });
   await cdp.send("Page.reload");
   for (let i = 0; i < 100; i++) {
     if (await evalJs("!!document.getElementById('toolbar')")) break;
@@ -76,5 +95,6 @@ function check(name, cond) {
 
   cdp.close();
   await killApp(app);
+  try { fs.rmSync(fakeHome, { recursive: true, force: true }); } catch { /* ignore */ }
   process.exit(failed ? 1 : 0);
-})().catch(async (e) => { console.error(e); await killApp(app); process.exit(1); });
+})().catch(async (e) => { console.error(e); await killApp(app); try { fs.rmSync(fakeHome, { recursive: true, force: true }); } catch { /* ignore */ } process.exit(1); });

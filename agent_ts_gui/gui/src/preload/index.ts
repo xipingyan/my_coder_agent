@@ -1,6 +1,6 @@
 // Preload: type-safe bridge between renderer and main.
 import { contextBridge, ipcRenderer, shell } from "electron";
-import type { AgentEvent, ReplyMsg } from "../types";
+import type { AgentEvent, ReplyMsg, GuiSettings } from "../types";
 
 contextBridge.exposeInMainWorld("api", {
   getBackendUrl: (): Promise<string | null> => ipcRenderer.invoke("backend-url"),
@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld("api", {
   getConnection: (): Promise<{ mode: string; host: string; port: number; token: string }> => ipcRenderer.invoke("get-connection"),
   getConnMode: (): Promise<"local" | "remote"> => ipcRenderer.invoke("conn-mode"),
   setConnection: (c: { mode: string; host: string; port: number; token: string; root?: string | null }): Promise<{ ok: boolean; reconnected?: boolean; url?: string; error?: string }> => ipcRenderer.invoke("set-connection", c),
+  getGuiSettings: (): Promise<GuiSettings> => ipcRenderer.invoke("get-gui-settings"),
+  saveGuiSettings: (patch: Record<string, any>): Promise<void> => ipcRenderer.invoke("save-gui-settings", patch),
   winMinimize: (): Promise<void> => ipcRenderer.invoke("win-minimize"),
   winToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke("win-toggle-maximize"),
   winIsMaximized: (): Promise<boolean> => ipcRenderer.invoke("win-is-maximized"),

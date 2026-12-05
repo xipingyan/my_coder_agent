@@ -7,7 +7,38 @@ import hljs from "highlight.js";
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 // ------------------------------------------------------------------- theme
+// legacy localStorage keys - migrated once into the gui settings file
 const THEME_KEY = "agent_ts_gui.theme";
+const MODEL_HIST_KEY = "agent_ts_gui.model_history";
+const BASE_URL_HIST_KEY = "agent_ts_gui.base_url_history";
+const API_KEY_HIST_KEY = "agent_ts_gui.api_key_history";
+
+// GUI settings persisted in ~/.coder_agent/config_settings_remote_server.json
+// (owned by the main process). Cached here; writes go through updateGuiSettings.
+let guiSettingsCache: Record<string, any> | null = null;
+async function guiSettings(): Promise<Record<string, any>> {
+  if (guiSettingsCache) return guiSettingsCache;
+  let s: Record<string, any> = {};
+  try { s = (await window.api.getGuiSettings()) ?? {}; } catch { /* ignore */ }
+  // one-time migration from the legacy localStorage keys
+  const patch: Record<string, any> = {};
+  const migrate = (lsKey: string, fileKey: string, parse: (v: string) => any) => {
+    if (s[fileKey]) return;
+    const raw = localStorage.getItem(lsKey);
+    if (raw) { try { patch[fileKey] = parse(raw); } catch { /* ignore */ } }
+  };
+  migrate(MODEL_HIST_KEY, "model_history", (v) => JSON.parse(v));
+  migrate(BASE_URL_HIST_KEY, "base_url_history", (v) => JSON.parse(v));
+  migrate(API_KEY_HIST_KEY, "api_key_history", (v) => JSON.parse(v));
+  migrate(THEME_KEY, "theme", (v) => v);
+  if (Object.keys(patch).length) { s = { ...s, ...patch }; void window.api.saveGuiSettings(patch); }
+  guiSettingsCache = s;
+  return s;
+}
+function updateGuiSettings(patch: Record<string, any>) {
+  guiSettingsCache = { ...(guiSettingsCache ?? {}), ...patch };
+  void window.api.saveGuiSettings(patch);
+}
 const THEMES = [
   { id: "light", label: "Light" },
   { id: "dark", label: "Dark" },
@@ -24,6 +55,13 @@ function applyTheme(id: ThemeId) {
   else document.documentElement.dataset.theme = id;
 }
 applyTheme(currentTheme());
+// the theme now lives in the gui settings file: re-apply once it is loaded
+// (the localStorage value above is only the pre-load fallback)
+void (async () => {
+  const s = await guiSettings();
+  const t = s.theme as string;
+  if (THEMES.some((x) => x.id === t) && t !== currentTheme()) applyTheme(t as ThemeId);
+})();
 
 function short(text: string, n: number): string {
   const t = String(text).replace(/\s+/g, " ");
@@ -1184,6 +1222,8 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
   // never succeed - waiting would leave the dialog open for 35s with no
   // feedback. Open immediately and use the built-in fallbacks instead.
   const backendReady = !backendDown && !!(await window.api.getBackendUrl().catch(() => null));
+  // load the gui settings file (histories, theme) before rendering the dialog
+  await guiSettings();
   let strategies: string[] = ["summarize", "truncate"];
   if (backendReady) {
     const strategiesR = await call("context_strategies", {}, { waitReady: true });
@@ -1255,17 +1295,16 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       group("thinking", "Thinking") +
       group("sampling", "Sampling");
 
-    // ---- model history (per provider, localStorage)
-    const MODEL_HIST_KEY = "agent_ts_gui.model_history";
+    // ---- model history (per provider, gui settings file)
     function modelHistory(): Record<string, string[]> {
-      try { return JSON.parse(localStorage.getItem(MODEL_HIST_KEY) ?? "{}"); } catch { return {}; }
+      return (guiSettingsCache?.model_history as Record<string, string[]>) ?? {};
     }
     function recordModel(provider: string, model: string) {
       if (!model) return;
       const h = modelHistory();
       const list = h[provider] ?? [];
       h[provider] = [model, ...list.filter((x) => x !== model)].slice(0, 50);
-      try { localStorage.setItem(MODEL_HIST_KEY, JSON.stringify(h)); } catch { /* ignore */ }
+      updateGuiSettings({ model_history: h });
     }
     // guard: if the config has not loaded yet (Settings opened before the
     // project finished opening) the server fields may be absent - skip the
@@ -1290,15 +1329,14 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       providerSel.addEventListener("change", () => updateModelDl?.());
     }
 
-    // ---- base_url history (localStorage): quick-pick previously used URLs
-    const BASE_URL_HIST_KEY = "agent_ts_gui.base_url_history";
+    // ---- base_url history (gui settings file): quick-pick previously used URLs
     function baseUrlHistory(): string[] {
-      try { return JSON.parse(localStorage.getItem(BASE_URL_HIST_KEY) ?? "[]"); } catch { return []; }
+      return (guiSettingsCache?.base_url_history as string[]) ?? [];
     }
     function recordBaseUrl(url: string) {
       if (!url) return;
       const list = baseUrlHistory();
-      localStorage.setItem(BASE_URL_HIST_KEY, JSON.stringify([url, ...list.filter((x) => x !== url)].slice(0, 50)));
+      updateGuiSettings({ base_url_history: [url, ...list.filter((x) => x !== url)].slice(0, 50) });
     }
     const baseUrlInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="base_url"]');
     if (baseUrlInput) {
@@ -1311,15 +1349,14 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       urlDl.innerHTML = opts.map((u) => `<option value="${esc(u)}"></option>`).join("");
     }
 
-    // ---- api_key history (localStorage): quick-pick previously used keys
-    const API_KEY_HIST_KEY = "agent_ts_gui.api_key_history";
+    // ---- api_key history (gui settings file): quick-pick previously used keys
     function apiKeyHistory(): string[] {
-      try { return JSON.parse(localStorage.getItem(API_KEY_HIST_KEY) ?? "[]"); } catch { return []; }
+      return (guiSettingsCache?.api_key_history as string[]) ?? [];
     }
     function recordApiKey(key: string) {
       if (!key) return;
       const list = apiKeyHistory();
-      localStorage.setItem(API_KEY_HIST_KEY, JSON.stringify([key, ...list.filter((x) => x !== key)].slice(0, 50)));
+      updateGuiSettings({ api_key_history: [key, ...list.filter((x) => x !== key)].slice(0, 50) });
     }
     const apiKeyInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="api_key"]');
     if (apiKeyInput) {
@@ -1402,7 +1439,8 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     cPage.innerHTML =
       `<fieldset class="grp"><legend>Remote server</legend>` +
       `<div class="field"><span class="lbl">mode</span><select class="c-mode"><option value="local">local (this machine, auto-started)</option><option value="remote">remote (coder-agent-server on another machine)</option></select></div>` +
-      `<div class="field"><span class="lbl">host</span><input type="text" class="c-host"/></div>` +
+      `<div class="field"><span class="lbl">host</span><input type="text" class="c-host" list="host-dl"/></div>` +
+      `<datalist id="host-dl"></datalist>` +
       `<div class="field"><span class="lbl">port</span><input type="number" class="c-port"/></div>` +
       `<div class="field"><span class="lbl">token</span><input type="text" class="c-token" placeholder="shared secret (server started with --token)"/></div>` +
       `</fieldset>` +
@@ -1418,7 +1456,24 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       (cPage.querySelector(".c-host") as HTMLInputElement).value = c.host;
       (cPage.querySelector(".c-port") as HTMLInputElement).value = String(c.port);
       (cPage.querySelector(".c-token") as HTMLInputElement).value = c.token;
+      // host history (gui settings file): quick-pick previously used hosts.
+      // The current host:port is pinned first even if it is not recorded yet.
+      const hist: { host: string; port: number }[] = (guiSettingsCache?.host_history) ?? [];
+      const cur = { host: c.host, port: c.port };
+      const opts = hist.some((h) => h.host === cur.host && h.port === cur.port)
+        ? hist
+        : [cur, ...hist];
+      const dl = cPage.querySelector("#host-dl")!;
+      dl.innerHTML = opts.map((h) =>
+        `<option value="${esc(h.host)}" data-port="${h.port}">${esc(h.host)}:${h.port}</option>`).join("");
     })();
+    // picking a host from the history also fills the matching port
+    (cPage.querySelector(".c-host") as HTMLInputElement).addEventListener("change", (e) => {
+      const opt = (cPage.querySelector("#host-dl") as HTMLDataListElement)
+        .querySelector(`option[value="${(e.target as HTMLInputElement).value}"]`);
+      if (opt?.dataset.port)
+        (cPage.querySelector(".c-port") as HTMLInputElement).value = opt.dataset.port;
+    });
     // local mode always talks to this machine: keep the host field in sync
     (cPage.querySelector(".c-mode") as HTMLSelectElement).addEventListener("change", (e) => {
       if ((e.target as HTMLSelectElement).value === "local")
@@ -1464,11 +1519,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       `<div class="tip" style="font-size:11px;color:var(--text-soft2)">Applies immediately and is remembered for the next start. ` +
       `Light = the original look, Dark = VS Code style, Solarized Light = warm cream tones.</div>`;
     const themeSel = apPage.querySelector(".theme-sel") as HTMLSelectElement;
-    themeSel.value = currentTheme();
+    themeSel.value = (guiSettingsCache?.theme as ThemeId) ?? currentTheme();
     themeSel.addEventListener("change", () => {
       const id = themeSel.value as ThemeId;
       applyTheme(id);
-      localStorage.setItem(THEME_KEY, id);
+      updateGuiSettings({ theme: id });
     });
 
     // ---- debug tab (prompt dumps: every request sent to the LLM server)
