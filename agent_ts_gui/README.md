@@ -66,11 +66,29 @@ Notes if you do it by hand:
 
 - Do not put `electron_mirror` in `.npmrc`. npm 11 warns
   `Unknown project config "electron_mirror"` and that value overrides the
-  working mirror, so the install still hits the dead host. The mirror lives in
-  the `config` block of `gui/package.json`.
+  working mirror, so the install still hits the dead host. The scripts set
+  only the registry in `.npmrc` (gitignored); the electron binary comes from
+  the explicit `cdn.npmmirror.com` download step instead.
 - `path.txt` must be exactly `electron` with no trailing newline. Windows uses
   `electron-v<version>-win32-x64.zip` and `electron.exe`; macOS writes
   `Electron.app/Contents/MacOS/Electron`.
+
+### China / restricted network (Windows)
+
+Same problem as on Linux: `npm install` dies in `electron`'s `postinstall`
+(GitHub download times out). Use the checked-in script — it sets the npmmirror
+registry, installs with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, then downloads the
+electron binary from `cdn.npmmirror.com` via PowerShell and runs the build:
+
+```bat
+cd gui
+install_cn.bat
+```
+
+It is idempotent: if `node_modules\electron\dist\electron.exe` is already
+present it skips the download. Verify with
+`node -e "console.log(require('electron'))"` — it should print
+`.../gui/node_modules/electron/dist/electron.exe`.
 
 ### Windows
 
@@ -81,7 +99,8 @@ python -m venv .venv
 .venv\Scripts\pip install -e .
 :: 2. gui (Node 20+ on PATH)
 cd ..\gui
-npm install
+npm install              :: normal networks
+install_cn.bat           :: China / restricted networks (recommended there)
 
 :: run (from the repo root)
 start_gui.bat
