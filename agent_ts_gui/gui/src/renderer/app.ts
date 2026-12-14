@@ -218,6 +218,8 @@ const S = {
   pendingDocs: new Map<string, string>(),
   planDict: null as Record<string, any> | null,
   images: [] as { name: string; dataUrl: string }[],
+  skills: [] as { name: string; description: string; path: string; source: string }[],
+  pendingSkill: null as string | null, // skill pinned via the "/" picker, sent with the next prompt
 };
 
 // --------------------------------------------------------------- rpc client
@@ -233,6 +235,7 @@ window.api.onReply((msg: ReplyMsg) => {
 
 function call(method: string, params: Record<string, any> = {}, opts: { waitReady?: boolean } = {}): Promise<any> {
   const id = ++nextId;
+  (window as any).__sendHook?.(method, params); // CDP-test hook
   return new Promise((resolve) => {
     const send = () => {
       const p = window.api.send({ id, method, params });
@@ -436,6 +439,7 @@ async function openProject(root: string, sessionId: string | null = null) {
   // the project lives on the server machine (remembered by name in localStorage)
   window.api.getConnMode().then((m) => { if (m === "local") window.api.setLastProject(r.root); }).catch(() => {});
   reloadTaskTypes();
+  void refreshSkills();
   resetViews();
   await replaySession();
   await refreshTurnList();
@@ -580,8 +584,8 @@ function chatResult(ok: boolean, text: string, id?: string) {
 }
 
 
-function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number }) {
-  chat.line(`\nYou  [${t.task_type}]${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");
+function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number; skill?: string }) {
+  chat.line(`\nYou  [${t.task_type}]${t.skill ? `  ⚡ ${t.skill}` : ""}${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");
   chat.mdBlock().append(t.prompt);
   for (const m of t.messages) {
     if (m.role === "assistant") {
@@ -621,9 +625,10 @@ async function refreshTurnList() {
     const li = document.createElement("li");
     li.dataset.id = t.id;
     li.title = t.prompt;
+    const skillTag = t.skill ? ` ⚡${t.skill}  ` : "";
     li.textContent = t.active
-      ? `${t.index}. [${t.status}] ${short(t.prompt, 60)}`
-      : `(branch) [${t.status}] ${short(t.prompt, 54)}`;
+      ? `${t.index}. [${t.status}] ${skillTag}${short(t.prompt, 60)}`
+      : `(branch) [${t.status}] ${skillTag}${short(t.prompt, 54)}`;
     if (!t.active) li.classList.add("branch");
     ul.appendChild(li);
   }
@@ -1763,17 +1768,21 @@ function send() {
   input.value = "";
   const task = ($("task-combo") as HTMLSelectElement).value;
   const taskType = task === "(auto)" ? null : task;
+  const skill = S.pendingSkill;
+  S.pendingSkill = null;
+  renderSkillChip();
   if (S.mode === 1) {
     if (S.images.length) chat.line("\n[images are not supported in plan mode - removing them]", "c-warn");
     S.images = [];
     renderImgChips();
+    if (skill) chat.line(`\n[pinned skill "${skill}" is not supported in plan mode - ignoring it]`, "c-warn");
     call("submit_plan", { goal: prompt }).then((r) => afterSubmit(r));
   } else {
     const images = S.images.length
       ? S.images.map((im) => ({ name: im.name, data_url: im.dataUrl })) : undefined;
     S.images = [];
     renderImgChips();
-    call("submit", { prompt, task_type: taskType, images }).then((r) => afterSubmit(r));
+    call("submit", { prompt, task_type: taskType, images, skill: skill ?? undefined }).then((r) => afterSubmit(r));
   }
 }
 
@@ -1846,7 +1855,7 @@ function onEvent(ev: AgentEvent) {
     S.mdBlock = null;
     thinking.clear();
     S.thinkChars = 0;
-    chat.line(`\nYou  [${d.task_type}]  ${stampOf(ev.ts)}`, "c-user");
+    chat.line(`\nYou  [${d.task_type}]${d.skill ? `  ⚡ ${d.skill}` : ""}  ${stampOf(ev.ts)}`, "c-user");
     chat.mdBlock().append(d.prompt);
     // show attached images (names only: the data URLs live in the turn's
     // messages; fetch them from the saved turn's user message for display)
@@ -2116,6 +2125,114 @@ $("attach-btn").addEventListener("click", async () => {
 
 const inputEl = $("input") as HTMLTextAreaElement;
 
+// ------------------------------------------------------------- skill picker
+// Typing "/" at the very start of the prompt opens a picker over all skills
+// (builtin < user < project, from the skill_index RPC). Selecting one pins the
+// skill for the next prompt: it is sent as `skill` and the backend injects its
+// body into the system prompt. A chip above the textarea shows the pending
+// skill and can be removed.
+async function refreshSkills() {
+  if (!S.root) return;
+  const r = await call("skill_index");
+  if (r && r.__error) return;
+  S.skills = r.skills ?? [];
+  (window as any).__skillReady = true; // CDP-test hook
+}
+
+const SKILL_MENU = { el: null as HTMLElement | null, items: [] as typeof S.skills, hi: 0 };
+
+function skillMenuVisible(): boolean {
+  return !!(SKILL_MENU.el && SKILL_MENU.el.parentElement);
+}
+
+function skillMenuQuery(): string | null {
+  const v = inputEl.value;
+  if (!v.startsWith("/") || v.includes("\n")) return null;
+  const sp = v.indexOf(" ");
+  return sp === -1 ? v.slice(1) : v.slice(1, sp);
+}
+
+function updateSkillMenu() {
+  const q = skillMenuQuery();
+  if (q === null || S.busy) { closeSkillMenu(); return; }
+  const items = S.skills.filter((s) => s.name.toLowerCase().startsWith(q.toLowerCase()));
+  if (!items.length) { closeSkillMenu(); return; }
+  if (!SKILL_MENU.el) {
+    const el = document.createElement("div");
+    el.className = "skill-menu";
+    inputEl.parentElement!.insertBefore(el, inputEl);
+    SKILL_MENU.el = el;
+  }
+  SKILL_MENU.items = items;
+  SKILL_MENU.hi = 0;
+  renderSkillMenu();
+}
+
+function renderSkillMenu() {
+  const el = SKILL_MENU.el!;
+  el.innerHTML = "";
+  SKILL_MENU.items.forEach((s, i) => {
+    const row = document.createElement("div");
+    row.className = "skill-row" + (i === SKILL_MENU.hi ? " hi" : "");
+    row.title = s.path;
+    const nm = document.createElement("span");
+    nm.className = "nm";
+    nm.textContent = s.name;
+    const src = document.createElement("span");
+    src.className = "src";
+    src.textContent = s.source;
+    const desc = document.createElement("span");
+    desc.className = "desc";
+    desc.textContent = s.description;
+    row.append(nm, src, desc);
+    row.addEventListener("mouseenter", () => { SKILL_MENU.hi = i; renderSkillMenu(); });
+    row.addEventListener("mousedown", (e) => { e.preventDefault(); selectSkill(s); }); // mousedown: keep textarea focus
+    el.appendChild(row);
+  });
+  el.querySelector(".hi")?.scrollIntoView({ block: "nearest" });
+}
+
+function closeSkillMenu() {
+  SKILL_MENU.el?.remove();
+  SKILL_MENU.el = null;
+  SKILL_MENU.items = [];
+}
+
+function selectSkill(s: { name: string; description: string; path: string; source: string }) {
+  S.pendingSkill = s.name;
+  // drop the "/name" token from the prompt, keep the rest
+  const v = inputEl.value;
+  const sp = v.indexOf(" ");
+  inputEl.value = sp === -1 ? "" : v.slice(sp + 1);
+  renderSkillChip();
+  closeSkillMenu();
+  inputEl.focus();
+}
+
+function renderSkillChip() {
+  const el = $("skill-attach");
+  el.innerHTML = "";
+  if (!S.pendingSkill) { el.classList.add("hidden"); return; }
+  const s = S.skills.find((x) => x.name === S.pendingSkill);
+  el.classList.remove("hidden");
+  const chip = document.createElement("span");
+  chip.className = "skill-chip";
+  chip.title = s ? `${s.name} - ${s.description}\n${s.path}` : S.pendingSkill;
+  const nm = document.createElement("span");
+  nm.className = "nm";
+  nm.textContent = `⚡ ${S.pendingSkill}`;
+  const rm = document.createElement("span");
+  rm.className = "rm";
+  rm.textContent = "✕";
+  rm.title = "Remove pinned skill";
+  rm.addEventListener("click", () => { S.pendingSkill = null; renderSkillChip(); });
+  chip.append(nm, rm);
+  el.appendChild(chip);
+}
+
+inputEl.addEventListener("input", updateSkillMenu);
+inputEl.addEventListener("blur", () => setTimeout(closeSkillMenu, 150)); // let the mousedown land first
+
 // ------------------------------------------------------------- image attach
 // Images are kept as data URLs in S.images and sent as OpenAI vision content
 // parts with the prompt (the model sees them; the prompt text is unchanged).
@@ -2205,6 +2322,14 @@ $("resend-btn").addEventListener("click", resend);
 $("input").addEventListener("keydown", (e) => {
   // ignore Enter while an IME (e.g. Chinese pinyin) composition is in progress
   if (e.isComposing || e.keyCode === 229) return;
+  // the "/" skill picker owns the navigation keys while it is open
+  if (skillMenuVisible()) {
+    if (e.key === "ArrowDown") { e.preventDefault(); SKILL_MENU.hi = (SKILL_MENU.hi + 1) % SKILL_MENU.items.length; renderSkillMenu(); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); SKILL_MENU.hi = (SKILL_MENU.hi - 1 + SKILL_MENU.items.length) % SKILL_MENU.items.length; renderSkillMenu(); return; }
+    if (e.key === "Tab") { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
+    if (e.key === "Escape") { e.preventDefault(); closeSkillMenu(); return; }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
+  }
   // Enter sends; Shift+Enter inserts a newline
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });

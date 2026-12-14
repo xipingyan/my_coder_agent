@@ -11,6 +11,7 @@ from .agent import Agent, AgentResult, Approver
 from .approval import ApprovalPolicy
 from .config import AppConfig
 from .context import ContextManager
+from . import knowledge
 from .events import EventBus
 from .llm import LLMError, LLMProvider, create_provider
 from .orchestrator import Orchestrator, Plan, PlanError, PlanResult, Planner, StageConfirm
@@ -69,17 +70,32 @@ class Engine:
     def cancel(self) -> None:
         self.cancel_event.set()
 
+    def _skill_extra(self, skill: Optional[str]) -> str:
+        """System-prompt addendum for a user-pinned skill ("" when none)."""
+        if not skill:
+            return ""
+        s = knowledge.load_skills(self.root).get(skill)
+        if s is None:
+            raise RuntimeError(f"unknown skill: {skill}")
+        return (f"# Pinned skill: {s.name}\n"
+                f"The user explicitly pinned this skill for the current turn. "
+                f"Follow it; read {s.shown_path(self.root)} if you need the full text.\n\n"
+                + s.body)
+
     # ----------------------------------------------------------------- run
     def submit(self, prompt: str, task_type: Optional[str] = None,
-               images: Optional[list[dict]] = None) -> AgentResult:
+               images: Optional[list[dict]] = None, skill: Optional[str] = None) -> AgentResult:
         """Run one user turn to completion (blocking - call from a worker thread).
 
         ``images``: optional list of ``{"name": str, "data_url": "data:...;base64,..."}``
         attached to the user message as OpenAI content parts (vision input).
+        ``skill``: name of a skill the user pinned for this turn; its body is
+        appended to the system prompt so the agent MUST follow it.
         """
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("a turn is already running")
         try:
+            skill_extra = self._skill_extra(skill)
             self.cancel_event.clear()
             tt = self.task_types.get(task_type or self.task_types.detect(prompt))
             content = None
@@ -88,10 +104,11 @@ class Engine:
                     {"type": "image_url", "image_url": {"url": im["data_url"]}}
                     for im in images if im.get("data_url")
                 ]
-            turn = self.session.new_turn(prompt, tt.name, content)
+            turn = self.session.new_turn(prompt, tt.name, content, skill=skill or "")
             self.session.save()
             self.bus.emit("turn_started", turn_id=turn.id, task_type=tt.name, prompt=prompt,
-                          images=[im.get("name", "") for im in images] if images else [])
+                          images=[im.get("name", "") for im in images] if images else [],
+                          skill=skill or "")
 
             provider = self._provider_override or create_provider(self.config)
             registry = self.registry.subset(tt.tools) if tt.tools else self.registry
@@ -107,7 +124,7 @@ class Engine:
                 "main", provider, registry, tool_ctx, self.policy, self.approver,
                 self.ctx_mgr, self.bus, self.config.agent, self.config.thinking, self.cancel_event,
             )
-            system = PromptBuilder(self.root, self.task_types, self.sections).build(tt)
+            system = PromptBuilder(self.root, self.task_types, self.sections).build(tt, extra=skill_extra)
             messages = [{"role": "system", "content": system}, *self.session.build_messages()]
 
             def on_append(msg: dict) -> None:

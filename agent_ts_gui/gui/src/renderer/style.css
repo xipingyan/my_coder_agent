@@ -389,6 +389,33 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 }
 #send-row { display: flex; justify-content: flex-end; padding-top: 4px; gap: 8px; }
 #img-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; }
+
+/* pinned-skill chip + "/" skill picker */
+#skill-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; }
+.skill-chip {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border: 1px solid var(--ok, #4a4); border-radius: 6px;
+  background: var(--panel, #f4f4f4); font-size: 12px;
+}
+.skill-chip .rm { cursor: pointer; opacity: .6; padding: 0 2px; }
+.skill-chip .rm:hover { opacity: 1; }
+.skill-menu {
+  max-height: 240px; overflow-y: auto; margin: 0 8px;
+  border: 1px solid var(--row-border); border-radius: 4px;
+  background: var(--panel, #fff); box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  z-index: 30;
+}
+.skill-row {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 5px 10px; cursor: pointer; font-size: 12.5px;
+}
+.skill-row.hi, .skill-row:hover { background: var(--selected, #e8e8e8); }
+.skill-row .nm { font-weight: 600; white-space: nowrap; }
+.skill-row .src {
+  flex: none; font-size: 10px; color: var(--text-soft2, #888);
+  border: 1px solid var(--row-border, #ccc); border-radius: 3px; padding: 0 4px;
+}
+.skill-row .desc { color: var(--text-soft2, #666); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .img-chip {
   position: relative; display: flex; align-items: center; gap: 6px;
   max-width: 260px; padding: 3px 6px; border: 1px solid var(--border, #999);

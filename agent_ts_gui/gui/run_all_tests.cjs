@@ -30,6 +30,7 @@ const SUITES = {
   theme: "cdp_theme_test.cjs",
   guisettings: "cdp_gui_settings_test.cjs",
   md: "cdp_md_test.cjs",
+  skill: "cdp_skill_test.cjs",
   debug: "cdp_debug_test.cjs",
   restart_close: "cdp_restart_close_test.cjs",
   remote: "cdp_remote_test.cjs",

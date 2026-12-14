@@ -37,6 +37,7 @@ from .config import AppConfig, load_config, save_config
 from .context.compression import available_strategies
 from .engine import Engine, _serialised
 from .events import EventBus
+from . import knowledge
 from .llm import LLMProvider, create_provider, fetch_context_info
 from .orchestrator import Plan, StageReport
 from .prompts import PromptBuilder, PromptSections
@@ -219,6 +220,7 @@ class Server:
             "prompt_source": self.prompt_source,
             "save_prompt": self.save_prompt,
             "revert_prompt": self.revert_prompt,
+            "skill_index": self.skill_index,
             "approval_policy": self.approval_policy,
             "save_approval_policy": self.save_approval_policy,
             "context_strategies": self.context_strategies,
@@ -345,7 +347,19 @@ class Server:
         e = self._require_engine()
         prompt, task_type = p.get("prompt", ""), p.get("task_type")
         images = p.get("images") or None  # [{name, data_url}] vision input
-        return self._start_turn(lambda: e.submit(prompt, task_type, images))
+        skill = p.get("skill") or None  # user-pinned skill, injected into the system prompt
+        if skill and skill not in knowledge.load_skills(e.root):
+            raise RuntimeError(f"unknown skill: {skill}")
+        return self._start_turn(lambda: e.submit(prompt, task_type, images, skill))
+
+    def skill_index(self, p: dict) -> dict:
+        """All skills (builtin < user < project merged), for the GUI's "/" picker."""
+        e = self._require_engine()
+        skills = [
+            {"name": s.name, "description": s.description, "path": s.shown_path(e.root), "source": s.source}
+            for s in knowledge.load_skills(e.root).values()
+        ]
+        return {"skills": skills}
 
     def list_dir(self, p: dict) -> dict:
         """List a directory on the machine the server runs on.
@@ -494,6 +508,7 @@ class Server:
                 "id": t.id,
                 "prompt": t.prompt,
                 "task_type": t.task_type,
+                "skill": t.skill,
                 "status": t.status,
                 "created": t.created,
                 "active": t.id in active,
@@ -579,6 +594,7 @@ class Server:
                 "id": t.id,
                 "prompt": t.prompt,
                 "task_type": t.task_type,
+                "skill": t.skill,
                 "status": t.status,
                 "created": t.created,
                 "messages": _jsonable(t.display_messages()),
