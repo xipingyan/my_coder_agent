@@ -85,7 +85,10 @@ class Session:
                  content: Optional[object] = None, skill: str = "") -> Turn:
         # content: full user-message content (str, or OpenAI content-part list
         # when the prompt carries images); defaults to the plain prompt text.
-        t = Turn(_id(), self.head, prompt, task_type, [{"role": "user", "content": prompt if content is None else content}])
+        # messages must be passed by keyword: it is no longer the 5th positional
+        # field (skill sits between task_type and messages).
+        t = Turn(_id(), self.head, prompt, task_type,
+                 messages=[{"role": "user", "content": prompt if content is None else content}])
         t.skill = skill
         self.turns[t.id] = t
         self.head = t.id

@@ -145,6 +145,9 @@ def test_submit_with_skill_injects_into_system_prompt(server_process):
             turns = (await c.call("session_turns"))["turns"]
             assert turns[-1]["skill"] == "myproj-skill"
             detail = (await c.call("session_detail"))["turns"]
+            # regression: the user message must be stored in turn.messages (not
+            # shifted into the skill field by a positional Turn(...) construction)
+            assert detail[-1]["messages"][0]["role"] == "user"
             reply = next(m["content"] for m in detail[-1]["messages"] if m["role"] == "assistant")
             assert SKILL_BODY in reply, "pinned skill body missing from the system prompt"
             assert "Pinned skill: myproj-skill" in reply
