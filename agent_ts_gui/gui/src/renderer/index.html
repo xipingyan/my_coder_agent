@@ -72,12 +72,15 @@
       </div>
       <div class="splitter h" id="split-input" title="Drag to resize, double-click to reset"></div>
       <div id="input-zone">
-        <textarea id="input" placeholder="Describe the task...  (Ctrl+Enter to send)"></textarea>
+        <div id="skill-attach" class="hidden"></div>
+        <div id="img-attach" class="hidden"></div>
+        <textarea id="input" placeholder="Describe the task...  (type / to pin a skill, Enter to send, Shift+Enter for newline)"></textarea>
         <div id="send-row">
           <span class="flex1"></span>
           <button id="attach-btn" title="Insert a file's content into the prompt">📎 File</button>
+          <button id="attach-img-btn" title="Attach an image (vision input)">🖼 Image</button>
           <button id="resend-btn" title="Re-send the last prompt (rewinds to it first)">↻ Re-send</button>
-          <button id="send-btn">Send (Ctrl+Enter)</button>
+          <button id="send-btn">Send (Enter)</button>
         </div>
       </div>
     </div>
@@ -105,6 +108,9 @@
     <span id="llm-label"></span>
     <button id="server-ctx-btn" class="flat" title="Context length reported by the server. Click to refresh.">server cache: ?</button>
     <div id="ctx-bar"><div id="ctx-fill"></div><span id="ctx-text">context 0</span></div>
+    <button id="compact-btn" class="flat icon" title="Compact context now (summarise the older history to free up context space)">
+      <svg width="13" height="13" viewBox="0 0 16 16" style="display:block"><rect x="1.5" y="1.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.2 5.2 L2.6 2.6 M2.6 2.6 v2.2 M2.6 2.6 h2.2 M10.8 5.2 L13.4 2.6 M13.4 2.6 v2.2 M13.4 2.6 h-2.2 M5.2 10.8 L2.6 13.4 M2.6 13.4 v-2.2 M2.6 13.4 h2.2 M10.8 10.8 L13.4 13.4 M13.4 13.4 v-2.2 M13.4 13.4 h-2.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/></svg>
+    </button>
     <span id="version-label" class="muted"></span>
   </div>
 

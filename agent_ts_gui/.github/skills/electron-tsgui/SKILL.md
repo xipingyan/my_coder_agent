@@ -1,7 +1,7 @@
 ---
 name: electron-tsgui
 description: Use when scaffolding or modifying a desktop GUI with TypeScript + Electron (main/preload/renderer split, esbuild, IPC, native backend subprocess, CDP smoke tests, electron-builder packaging). Proven layout and pitfalls from the agent_ts_gui project.
-triggers: electron|esbuild|BrowserWindow|contextBridge|ipcMain|preload|electron-builder|AppImage|remote-debugging|CDP
+triggers: electron|esbuild|BrowserWindow|contextBridge|ipcMain|preload|electron-builder|AppImage|remote-debugging|CDP|failed to install correctly
 ---
 # TypeScript + Electron desktop GUI
 
@@ -91,7 +91,38 @@ Use when you cannot click the UI yourself. Recipe (see `gui/cdp_boot_test.cjs`):
 - Verify the standalone backend alone first (it must print `WS_URL`), then
   `electron-builder --linux AppImage`, then boot the packaged app.
 
-## 6. Checklist before calling a GUI change done
+## 6. Troubleshooting: "Electron failed to install correctly"
+
+Symptom: `npm run dev` / start script throws
+`Error: Electron failed to install correctly, please delete node_modules/electron...` from
+`node_modules/electron/index.js`.
+Cause: the package files are present but `node_modules/electron/dist/` (the actual binary) and
+`path.txt` are missing - the postinstall download failed (usually network).
+Fix: if `node_modules` is fresh / broken, the simplest path on a restricted
+(China) network is the checked-in install script:
+```bash
+cd gui && bash install_cn.sh
+```
+It installs with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` (postinstall can't hang),
+then downloads the binary from `cdn.npmmirror.com` (the mirror that works;
+`npmmirror.com/mirrors/electron/` and GitHub both time out), writes
+`path.txt` = `electron` with no trailing newline, and builds.
+
+For repairing an existing install, run the companion script from this skill
+directory (auto-finds the gui dir, rebuilds with the npmmirror mirror, falls
+back to full reinstall):
+```bash
+bash .github/skills/electron-tsgui/repair_electron.sh [gui-dir]
+```
+Manual equivalent:
+```bash
+cd gui
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm rebuild electron
+```
+Verify: `ls gui/node_modules/electron/dist/electron` and `cat .../path.txt` both exist.
+If it still fails, then `rm -rf node_modules/electron && ELECTRON_MIRROR=... npm install electron`.
+
+## 7. Checklist before calling a GUI change done
 
 1. `npm run build && npx tsc --noEmit` clean.
 2. `npm run dev` boots, page visible before backend ready, no blank window.

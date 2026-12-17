@@ -35,6 +35,7 @@ class Turn:
     parent_id: Optional[str]
     prompt: str
     task_type: str = "general"
+    skill: str = ""  # skill the user pinned for this turn ("" = none)
     messages: list[dict] = field(default_factory=list)  # model view since the last compaction
     base_messages: Optional[list[dict]] = None  # full compacted history, set when compaction ran in this turn
     archive: list[dict] = field(default_factory=list)  # this turn's messages removed by compaction (display only)
@@ -80,8 +81,15 @@ class Session:
         return out
 
     # --------------------------------------------------------------- turns
-    def new_turn(self, prompt: str, task_type: str = "general") -> Turn:
-        t = Turn(_id(), self.head, prompt, task_type, [{"role": "user", "content": prompt}])
+    def new_turn(self, prompt: str, task_type: str = "general",
+                 content: Optional[object] = None, skill: str = "") -> Turn:
+        # content: full user-message content (str, or OpenAI content-part list
+        # when the prompt carries images); defaults to the plain prompt text.
+        # messages must be passed by keyword: it is no longer the 5th positional
+        # field (skill sits between task_type and messages).
+        t = Turn(_id(), self.head, prompt, task_type,
+                 messages=[{"role": "user", "content": prompt if content is None else content}])
+        t.skill = skill
         self.turns[t.id] = t
         self.head = t.id
         self.snapshots.begin(t.id)

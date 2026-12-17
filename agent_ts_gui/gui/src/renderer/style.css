@@ -279,6 +279,101 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   word-break: break-word;
   line-height: 1.45;
 }
+/* markdown blocks in the chat (user prompts + assistant replies) */
+#chat .md { white-space: normal; margin: 2px 0 6px; }
+#chat .md > :first-child { margin-top: 0; }
+#chat .md > :last-child { margin-bottom: 0; }
+#chat .md p { margin: 6px 0; }
+#chat .md h1, #chat .md h2, #chat .md h3, #chat .md h4 {
+  margin: 10px 0 4px; line-height: 1.3;
+}
+#chat .md h1 { font-size: 1.25em; border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+#chat .md h2 { font-size: 1.15em; }
+#chat .md h3 { font-size: 1.05em; }
+#chat .md ul, #chat .md ol { margin: 6px 0; padding-left: 22px; }
+#chat .md li { margin: 2px 0; }
+#chat .md blockquote {
+  margin: 6px 0; padding: 2px 10px;
+  border-left: 3px solid var(--border); color: var(--text-soft);
+}
+#chat .md code {
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+  font-size: 0.92em; background: var(--code-bg);
+  border: 1px solid var(--row-border); border-radius: 3px;
+  padding: 0 4px;
+}
+#chat .md pre {
+  margin: 6px 0; padding: 8px 10px;
+  background: var(--code-bg); border: 1px solid var(--border);
+  border-radius: 4px; overflow-x: auto;
+}
+#chat .md pre code { background: none; border: none; padding: 0; font-size: 11.5px; line-height: 1.45; }
+#chat .md table { border-collapse: collapse; margin: 6px 0; }
+#chat .md th, #chat .md td { border: 1px solid var(--border); padding: 3px 8px; }
+#chat .md th { background: var(--code-bg); }
+#chat .md a { color: var(--accent); text-decoration: none; }
+#chat .md a:hover { text-decoration: underline; }
+#chat .md hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+/* run_command blocks: command rendered like a code fence, result in its own
+   pane; <details> collapses long commands / long output */
+#chat .tool {
+  margin: 6px 0; border: 1px solid var(--border);
+  border-left: 3px solid var(--tool); border-radius: 4px;
+  background: var(--code-bg);
+}
+#chat .tool-cmd-wrap { position: relative; }
+#chat .tool-cmd {
+  margin: 0; padding: 6px 10px; padding-right: 44px;
+  overflow-x: auto; white-space: pre;
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+  font-size: 11.5px; line-height: 1.45;
+}
+/* pinned to the wrapper's right edge, so it stays put while the pre scrolls;
+   opaque background so it never blends into / hides the command text */
+#chat .tool-copy {
+  position: absolute; top: 6px; right: 6px;
+  display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 24px; padding: 0;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--panel); color: var(--text-soft);
+  cursor: pointer;
+}
+#chat .tool-copy svg { fill: currentColor; }
+#chat .tool-copy:hover { color: var(--text); background: var(--hover); }
+#chat .tool-copy.bad { color: var(--error); }
+#chat .tool-cmd code { background: none; border: none; padding: 0; }
+#chat .tool-cmd-d { margin: 0; }
+#chat .tool-cmd-d > summary {
+  position: relative;
+  padding: 5px 44px 5px 10px; cursor: pointer; user-select: none;
+  border-bottom: 1px solid var(--row-border);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#chat .tool-cmd-d[open] > summary { border-bottom-color: var(--row-border); }
+#chat .tool-cmd-d[open] .tool-cmd { border-top: none; }
+#chat .tool-out { padding: 4px 10px 6px; }
+#chat .tool-out pre {
+  margin: 4px 0 0; padding: 6px 8px;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace;
+  font-size: 11.5px; line-height: 1.45;
+  background: var(--panel); border: 1px solid var(--row-border); border-radius: 3px;
+  max-height: 260px; overflow-y: auto;
+}
+#chat .tool-out-d > summary {
+  cursor: pointer; user-select: none; padding: 2px 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#chat .tool-exit { font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace; font-size: 11.5px; }
+#chat .tool-ph { color: var(--text-faint); font-style: italic; font-size: 11.5px; }
+/* highlight.js tokens, theme-aware (no external theme file) */
+.hljs-keyword, .hljs-selector-tag, .hljs-meta { color: var(--tool); }
+.hljs-string, .hljs-attr, .hljs-regexp { color: var(--ok); }
+.hljs-number, .hljs-literal { color: var(--warn); }
+.hljs-title, .hljs-title.function_, .hljs-title.class_ { color: var(--user); }
+.hljs-comment, .hljs-quote { color: var(--text-faint); font-style: italic; }
+.hljs-built_in, .hljs-type { color: var(--hunk); }
+.hljs-params { color: var(--text); }
 #input-zone {
   height: 130px;
   min-height: 80px;
@@ -293,6 +388,43 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   padding: 8px;
 }
 #send-row { display: flex; justify-content: flex-end; padding-top: 4px; gap: 8px; }
+#img-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; }
+
+/* pinned-skill chip + "/" skill picker */
+#skill-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 0; }
+.skill-chip {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border: 1px solid var(--ok, #4a4); border-radius: 6px;
+  background: var(--panel, #f4f4f4); font-size: 12px;
+}
+.skill-chip .rm { cursor: pointer; opacity: .6; padding: 0 2px; }
+.skill-chip .rm:hover { opacity: 1; }
+.skill-menu {
+  max-height: 240px; overflow-y: auto; margin: 0 8px;
+  border: 1px solid var(--row-border); border-radius: 4px;
+  background: var(--panel, #fff); box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  z-index: 30;
+}
+.skill-row {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 5px 10px; cursor: pointer; font-size: 12.5px;
+}
+.skill-row.hi, .skill-row:hover { background: var(--selected, #e8e8e8); }
+.skill-row .nm { font-weight: 600; white-space: nowrap; }
+.skill-row .src {
+  flex: none; font-size: 10px; color: var(--text-soft2, #888);
+  border: 1px solid var(--row-border, #ccc); border-radius: 3px; padding: 0 4px;
+}
+.skill-row .desc { color: var(--text-soft2, #666); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-chip {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  max-width: 260px; padding: 3px 6px; border: 1px solid var(--border, #999);
+  border-radius: 6px; background: var(--panel, #f4f4f4); font-size: 12px;
+}
+.img-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
+.img-chip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-chip .rm { cursor: pointer; opacity: .6; padding: 0 2px; }
+.img-chip .rm:hover { opacity: 1; }
 .flex1 { flex: 1; }
 
 /* log panes (right side) */
@@ -392,6 +524,11 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 }
 #ctx-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--fill); }
 #ctx-text { position: relative; display: block; text-align: center; line-height: 15px; font-size: 11px; }
+#compact-btn { padding: 1px 4px; color: var(--muted); line-height: 1; }
+#compact-btn:hover { color: var(--text); }
+#compact-btn:disabled { color: var(--text-disabled); cursor: default; }
+#compact-btn:disabled:hover { background: transparent; }
+#compact-btn.busy { color: var(--warn); }
 
 /* --------------------------------------------------------- context menu */
 #ctxmenu {
@@ -602,13 +739,10 @@ fieldset.grp legend { font-weight: bold; padding: 0 6px; }
 .modal.dumps .dview { flex: 1; overflow: auto; }
 .modal.dumps .dview pre { margin: 0; padding: 8px; background: var(--code-bg); border-radius: 4px; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
 
-/* backend-down banner */
+/* backend-down banner: a normal flex item inserted between the title bar and
+   the toolbar (pushes the toolbar down) so it never covers the Settings button */
 #backend-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 300;
+  flex: none;
   background: var(--error);
   color: #fff;
   padding: 8px 14px;

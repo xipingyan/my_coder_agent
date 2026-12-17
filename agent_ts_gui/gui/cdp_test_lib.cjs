@@ -65,7 +65,7 @@ function spawnApp(opts = {}) {
   if (opts.root) args.push("--root", opts.root);
   const proc = spawn(electron, args, {
     cwd: __dirname,
-    env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: "1" },
+    env: { ...process.env, ...(opts.env || {}), ELECTRON_DISABLE_SECURITY_WARNINGS: "1" },
     stdio: ["ignore", "pipe", "pipe"],
     // POSIX: own process group so kill(-pid) reaches the whole tree.
     detached: !IS_WIN,

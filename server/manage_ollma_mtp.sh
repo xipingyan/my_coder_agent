@@ -9,6 +9,7 @@ SERVED_MODEL_NAME="smtek/Swift-Qwen3.8-27B:map-k4v"
 
 # 上下文长度：留空则使用模型自带的 num_ctx(143360)；设置后仅在预热请求中覆盖
 # 注意：客户端请求的 num_ctx 与预热不一致会触发模型重新加载
+# NUM_CTX="102400" # local 3090 only support 100K.
 NUM_CTX=""
 
 # 自定义（打过补丁的）Ollama 可执行文件；stock Ollama 不会转发 draft_* 参数，MTP 不生效

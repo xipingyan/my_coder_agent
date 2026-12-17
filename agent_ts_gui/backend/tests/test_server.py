@@ -270,6 +270,35 @@ def test_turn_survives_disconnect(server_process):
     asyncio.run(scenario())
 
 
+def test_compact_context(server_process):
+    url, project, home = server_process
+
+    async def scenario():
+        async with websockets.connect(url) as ws:
+            c = Client(ws)
+            await c.call("open_project", root=str(project))
+            await c.call("submit", prompt="write hello.txt")
+            ev = await c.wait_event("approval_requested")
+            await c.call("answer", req_id=ev["data"]["req_id"], response={"allow": True})
+            fin = await c.wait_event("turn_finished")
+            assert fin["data"]["status"] == "done", fin
+
+            r = await c.call("compact_context")
+            assert r["ok"], r
+            assert r["before"] > 0 and r["after"] > 0
+            assert r["algorithm"] in ("summarize", "truncate")
+            # the context shrank (the system prompt is not stored in the session)
+            est = await c.call("context_estimate")
+            assert est["tokens"] < r["before"]
+
+            # compacting an empty session is an error, not a crash
+            await c.call("new_session")
+            with pytest.raises(AssertionError):
+                await c.call("compact_context")
+
+    asyncio.run(scenario())
+
+
 def test_delete_sessions(server_process):
     url, project, home = server_process
 

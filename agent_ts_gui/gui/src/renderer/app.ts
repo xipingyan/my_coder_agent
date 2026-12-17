@@ -1,11 +1,44 @@
 // Coder Agent GUI - main window: layout, RPC client, live event rendering.
 import type { AgentEvent, ReplyMsg } from "../types";
+import { marked } from "marked";
+import hljs from "highlight.js";
 
 // ------------------------------------------------------------------ helpers
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 // ------------------------------------------------------------------- theme
+// legacy localStorage keys - migrated once into the gui settings file
 const THEME_KEY = "agent_ts_gui.theme";
+const MODEL_HIST_KEY = "agent_ts_gui.model_history";
+const BASE_URL_HIST_KEY = "agent_ts_gui.base_url_history";
+const API_KEY_HIST_KEY = "agent_ts_gui.api_key_history";
+
+// GUI settings persisted in ~/.coder_agent/config_settings_remote_server.json
+// (owned by the main process). Cached here; writes go through updateGuiSettings.
+let guiSettingsCache: Record<string, any> | null = null;
+async function guiSettings(): Promise<Record<string, any>> {
+  if (guiSettingsCache) return guiSettingsCache;
+  let s: Record<string, any> = {};
+  try { s = (await window.api.getGuiSettings()) ?? {}; } catch { /* ignore */ }
+  // one-time migration from the legacy localStorage keys
+  const patch: Record<string, any> = {};
+  const migrate = (lsKey: string, fileKey: string, parse: (v: string) => any) => {
+    if (s[fileKey]) return;
+    const raw = localStorage.getItem(lsKey);
+    if (raw) { try { patch[fileKey] = parse(raw); } catch { /* ignore */ } }
+  };
+  migrate(MODEL_HIST_KEY, "model_history", (v) => JSON.parse(v));
+  migrate(BASE_URL_HIST_KEY, "base_url_history", (v) => JSON.parse(v));
+  migrate(API_KEY_HIST_KEY, "api_key_history", (v) => JSON.parse(v));
+  migrate(THEME_KEY, "theme", (v) => v);
+  if (Object.keys(patch).length) { s = { ...s, ...patch }; void window.api.saveGuiSettings(patch); }
+  guiSettingsCache = s;
+  return s;
+}
+function updateGuiSettings(patch: Record<string, any>) {
+  guiSettingsCache = { ...(guiSettingsCache ?? {}), ...patch };
+  void window.api.saveGuiSettings(patch);
+}
 const THEMES = [
   { id: "light", label: "Light" },
   { id: "dark", label: "Dark" },
@@ -22,6 +55,13 @@ function applyTheme(id: ThemeId) {
   else document.documentElement.dataset.theme = id;
 }
 applyTheme(currentTheme());
+// the theme now lives in the gui settings file: re-apply once it is loaded
+// (the localStorage value above is only the pre-load fallback)
+void (async () => {
+  const s = await guiSettings();
+  const t = s.theme as string;
+  if (THEMES.some((x) => x.id === t) && t !== currentTheme()) applyTheme(t as ThemeId);
+})();
 
 function short(text: string, n: number): string {
   const t = String(text).replace(/\s+/g, " ");
@@ -42,6 +82,32 @@ function fmtTok(n: number): string {
   return n >= 1024 ? `${(n / 1024).toFixed(1)}k` : String(Math.round(n));
 }
 
+// ------------------------------------------------------------- markdown
+// The chat renders user prompts and assistant replies as markdown (marked),
+// with syntax highlighting for fenced code (highlight.js). The source text is
+// HTML-escaped BEFORE parsing, so nothing in the model output can inject
+// markup: <file ...> attachments, HTML in prompts, etc. all show as text.
+// marked v18: a partial renderer passed to marked.use() is merged, so only
+// the code hook needs to be provided.
+marked.use({
+  gfm: true,
+  renderer: {
+    code({ text, lang }) {
+      const raw = String(text)
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+      const L = lang && hljs.getLanguage(lang) ? lang : "plaintext";
+      const html = hljs.highlight(raw, { language: L, ignoreIllegals: true }).value;
+      return `<pre><code class="lang-${L}">${html}</code></pre>`;
+    },
+  },
+});
+
+function mdToHtml(text: string): string {
+  return marked.parse(esc(String(text))) as string;
+}
+
 // log panes: append-only, stick to the bottom while the user is at the bottom
 class Pane {
   el: HTMLElement;
@@ -54,14 +120,73 @@ class Pane {
     if (mono) span.classList.add("m");
     span.textContent = text;
     this.el.appendChild(span);
-    if (atBottom) this.el.scrollTop = this.el.scrollHeight;
+    if (this.el === chat.el) pinChatBottom();
+    else if (atBottom) this.el.scrollTop = this.el.scrollHeight;
   }
   line(text = "", cls = "", mono = false) {
     this.write(text + "\n", cls, mono);
   }
+  // A markdown block: a <div class="md"> that is re-rendered from the
+  // accumulated raw text on every append (used for streaming replies).
+  mdBlock(): { append: (text: string) => void; el: HTMLElement } {
+    const div = document.createElement("div");
+    div.className = "md";
+    let acc = "";
+    const render = () => {
+      div.innerHTML = mdToHtml(acc);
+      if (this.el === chat.el) pinChatBottom();
+      else if (this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 8)
+        this.el.scrollTop = this.el.scrollHeight;
+    };
+    this.el.appendChild(div);
+    render();
+    // markdown links open in the OS browser, never inside the app window
+    div.addEventListener("click", (e) => {
+      const a = (e.target as HTMLElement).closest("a");
+      if (!a) return;
+      const href = a.getAttribute("href") ?? "";
+      if (!/^(https?:|mailto:)/i.test(href)) return;
+      e.preventDefault();
+      // recorded for CDP tests (window.api is a frozen contextBridge object,
+      // so it cannot be stubbed from the page)
+      (window as any).__mdOpenRequests = (window as any).__mdOpenRequests ?? [];
+      (window as any).__mdOpenRequests.push(href);
+      window.api?.openExternal(href);
+    });
+    return {
+      append: (text: string) => { acc += text; render(); },
+      el: div,
+    };
+  }
 }
 
 const chat = new Pane($("chat"));
+// "pinned to bottom" flag for the chat, driven by USER intent only:
+// wheel/touch/keys unpinned it, scrolling back to the bottom re-pins it.
+// Measuring the gap after an append is unreliable — the browser clamps
+// scrollTop asynchronously after a layout change, so a synchronous check
+// sees a stale scrollTop (e.g. still 0) and would freeze auto-scroll as
+// soon as content overflows.
+let chatPinned = true;
+(window as any).__chatPinned = () => chatPinned; // for CDP tests
+// force layout before assigning scrollTop: assigning to the pre-layout
+// scrollHeight gets clamped to the old max, leaving the view one frame
+// behind whenever the append grew the content
+function pinChatBottom() {
+  if (!chatPinned) return;
+  void chat.el.offsetHeight;
+  chat.el.scrollTop = chat.el.scrollHeight;
+}
+{
+  const gap = () => chat.el.scrollHeight - chat.el.scrollTop - chat.el.clientHeight;
+  chat.el.addEventListener("wheel", () => { chatPinned = gap() < 8; }, { passive: true });
+  chat.el.addEventListener("touchmove", () => { chatPinned = gap() < 8; }, { passive: true });
+  chat.el.addEventListener("keydown", (e) => {
+    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) chatPinned = false;
+    if (["ArrowDown", "PageDown", "End"].includes(e.key)) chatPinned = gap() < 8;
+  });
+  chat.el.addEventListener("scroll", () => { if (gap() < 8) chatPinned = true; });
+}
 const activity = new Pane($("tab-activity"));
 const thinking = new Pane($("tab-thinking"));
 const commands = new Pane($("tab-commands"));
@@ -77,6 +202,9 @@ const S = {
   mode: 0, // 0 = single agent, 1 = plan & subtasks
   busy: false,
   ctxMax: 131072,
+  ctxTokens: 0,
+  ctxExact: false,
+  compacting: false,
   compressThreshold: 0.95,
   compressTarget: 0.5,
   config: null as Record<string, any> | null,
@@ -86,8 +214,12 @@ const S = {
   thinkChars: 0,
   block: null as string | null,
   blockFirst: false,
+  mdBlock: null as { append: (text: string) => void; el: HTMLElement } | null,
   pendingDocs: new Map<string, string>(),
   planDict: null as Record<string, any> | null,
+  images: [] as { name: string; dataUrl: string }[],
+  skills: [] as { name: string; description: string; path: string; source: string }[],
+  pendingSkill: null as string | null, // skill pinned via the "/" picker, sent with the next prompt
 };
 
 // --------------------------------------------------------------- rpc client
@@ -103,6 +235,7 @@ window.api.onReply((msg: ReplyMsg) => {
 
 function call(method: string, params: Record<string, any> = {}, opts: { waitReady?: boolean } = {}): Promise<any> {
   const id = ++nextId;
+  (window as any).__sendHook?.(method, params); // CDP-test hook
   return new Promise((resolve) => {
     const send = () => {
       const p = window.api.send({ id, method, params });
@@ -164,6 +297,9 @@ function setCtxBar(tokens: number, max: number, exact: boolean) {
   $("ctx-text").textContent = tokens
     ? `context ${mark}${fmtTok(tokens)} / ${fmtTok(max)} (${pct}%)`
     : `context 0 / ${fmtTok(max)}`;
+  S.ctxTokens = tokens;
+  S.ctxExact = exact;
+  updateCompactBtn();
   $("ctx-bar").title =
     `Current cache length: ${tokens.toLocaleString()} tokens (${exact ? "reported by the server" : "local estimate"})\n` +
     `Configured maximum (context.max_tokens): ${max.toLocaleString()}\n` +
@@ -209,6 +345,42 @@ async function refreshServerInfo() {
   btn.title = tip.join("\n");
 }
 
+function updateCompactBtn() {
+  const btn = $("compact-btn") as HTMLButtonElement;
+  const over = S.ctxTokens >= S.ctxMax * S.compressThreshold;
+  btn.disabled = S.busy || S.compacting || !S.root || S.ctxTokens === 0;
+  btn.classList.toggle("busy", S.compacting);
+  btn.title = S.compacting
+    ? "Compacting context…"
+    : `Compact context now (summarise the older history to free up space)\n` +
+      `Current: ${S.ctxTokens.toLocaleString()} / ${S.ctxMax.toLocaleString()} tokens` +
+      (over ? "\nWARNING: at/above the automatic compression threshold." : "") +
+      (S.ctxTokens === 0 ? "\nNothing to compact (empty session)." : "");
+}
+
+async function compactContext() {
+  if (S.busy || S.compacting) return;
+  const est = S.ctxExact ? "" : "~";
+  const ok = await confirmModal("Compact context",
+    `Summarise the older history now to free up context space?\n\n` +
+    `Current: ${est}${S.ctxTokens.toLocaleString()} / ${S.ctxMax.toLocaleString()} tokens` +
+    ` (automatic compression starts at ${Math.round(S.compressThreshold * 100)}%).\n` +
+    `This calls the model once and takes a few seconds.`);
+  if (!ok) return;
+  S.compacting = true;
+  updateCompactBtn();
+  chat.line(`\n[compact: summarising older context…]`, "c-warn");
+  const r = await call("compact_context");
+  S.compacting = false;
+  if (r && r.__error) {
+    chat.line(`\n[compact failed] ${r.__error}`, "c-error");
+  } else {
+    setCtxBar(r.after, r.max_tokens, false);
+  }
+  updateCompactBtn();
+  void refreshContextEstimate();
+}
+
 // ------------------------------------------------------------------ toolbar
 function setBusy(busy: boolean) {
   S.busy = busy;
@@ -216,6 +388,7 @@ function setBusy(busy: boolean) {
   ($("resend-btn") as HTMLButtonElement).disabled = busy;
   ($("stop-btn") as HTMLButtonElement).disabled = !busy;
   ($("input") as HTMLTextAreaElement).readOnly = busy;
+  updateCompactBtn();
 }
 
 function reloadTaskTypes() {
@@ -244,6 +417,8 @@ async function openProject(root: string, sessionId: string | null = null) {
   S.compressThreshold = r.config?.context?.compress_threshold ?? 0.95;
   S.compressTarget = r.config?.context?.compress_target ?? 0.5;
   S.config = r.config;
+  S.ctxTokens = 0;
+  S.ctxExact = false;
   let saved = savedProjectFor(r.root);
   if (!saved) {
     // a project opened outside the dialog (e.g. --root at boot): remember it
@@ -264,6 +439,7 @@ async function openProject(root: string, sessionId: string | null = null) {
   // the project lives on the server machine (remembered by name in localStorage)
   window.api.getConnMode().then((m) => { if (m === "local") window.api.setLastProject(r.root); }).catch(() => {});
   reloadTaskTypes();
+  void refreshSkills();
   resetViews();
   await replaySession();
   await refreshTurnList();
@@ -284,39 +460,148 @@ function resetViews() {
   S.planDict = null;
   S.pendingDocs.clear();
   S.block = null;
+  S.mdBlock = null;
   S.thinkChars = 0;
+  toolBlocks.clear();
   $("llm-label").textContent = "";
   setState("idle", "");
 }
 
 // ------------------------------------------------------- chat rendering
-function chatTool(name: string, args: Record<string, any>, agent = "main") {
+// run_command gets a dedicated block: the command rendered like a markdown
+// code fence (bash-highlighted), the result in its own pane, both collapsible
+// via <details> when long. Other tools stay on a single plain line.
+const CMD_COLLAPSE_CHARS = 120;
+const OUT_COLLAPSE_LINES = 12;
+const OUT_COLLAPSE_CHARS = 800;
+const toolBlocks = new Map<string, { out: HTMLElement; placeholder: HTMLElement }>();
+
+function hlCode(text: string, lang: string): string {
+  const L = lang && hljs.getLanguage(lang) ? lang : "plaintext";
+  return hljs.highlight(text, { language: L, ignoreIllegals: true }).value;
+}
+
+// GitHub-style copy icon (two overlapping rectangles) + a check for success
+const COPY_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill-rule="evenodd" d="M2 2.75A.75.75 0 0 1 2.75 2h4.5a.75.75 0 0 1 0 1.5h-4.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-4.5a.75.75 0 0 1 1.5 0v4.5A1.75 1.75 0 0 1 11.25 14h-8.5A1.75 1.75 0 0 1 1 12.25v-8.5c0-.138.112-.25.25-.25Zm6.5 0a.75.75 0 0 1 .75-.75h4.5c.966 0 1.75.784 1.75 1.75v4.5a.75.75 0 0 1-1.5 0v-4.5a.25.25 0 0 0-.25-.25h-4.5a.75.75 0 0 1-.75-.75ZM3.25 5.5a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Zm0 2.5a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Zm0 2.5a.75.75 0 0 1 .75-.75h2.25a.75.75 0 0 1 0 1.5h-2.25a.75.75 0 0 1-.75-.75Z"/></svg>`;
+const CHECK_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill-rule="evenodd" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg>`;
+
+function chatTool(name: string, args: Record<string, any>, agent = "main", id?: string) {
   const who = agent === "main" ? "" : `[${agent}] `;
-  chat.line(`\n> ${who}${name}  ${short(argsSummary(name, args), 160)}`, "c-tool", true);
+  if (name !== "run_command") {
+    chat.line(`\n> ${who}${name}  ${short(argsSummary(name, args), 160)}`, "c-tool", true);
+    S.block = null;
+    S.mdBlock = null;
+    return;
+  }
+  const cmd = String(args.command ?? "");
+  const lines = cmd.split("\n");
+  const collapsed = cmd.length > CMD_COLLAPSE_CHARS || lines.length > 1;
+  const div = document.createElement("div");
+  div.className = "tool";
+  const cmdHtml = hlCode(cmd, "bash");
+  if (collapsed) {
+    div.innerHTML = `<details class="tool-cmd-d"><summary class="c-tool m">$ ${esc(short(lines[0], 100))}` +
+      (lines.length > 1 ? ` …(${lines.length} lines)` : "") +
+      `</summary><pre class="tool-cmd"><code>${cmdHtml}</code></pre></details>`;
+  } else {
+    // the pre scrolls horizontally on its own; the button lives on the wrapper
+    // so it stays pinned to the right edge when the scrollbar is dragged
+    div.innerHTML = `<div class="tool-cmd-wrap"><pre class="tool-cmd"><span class="c-tool">$ </span><code>${cmdHtml}</code></pre></div>`;
+  }
+  // copy button: copies ONLY the command (never the output), for re-running locally
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "tool-copy";
+  copyBtn.title = "Copy command";
+  copyBtn.innerHTML = COPY_ICON;
+  copyBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void navigator.clipboard.writeText(cmd).then(() => {
+      copyBtn.innerHTML = CHECK_ICON;
+      setTimeout(() => { copyBtn.innerHTML = COPY_ICON; }, 1200);
+    }).catch(() => {
+      copyBtn.classList.add("bad");
+      setTimeout(() => { copyBtn.classList.remove("bad"); }, 1200);
+    });
+  });
+  if (collapsed) {
+    (div.querySelector("summary") as HTMLElement).appendChild(copyBtn);
+  } else {
+    (div.querySelector(".tool-cmd-wrap") as HTMLElement).appendChild(copyBtn);
+  }
+  const out = document.createElement("div");
+  out.className = "tool-out";
+  const ph = document.createElement("span");
+  ph.className = "tool-ph";
+  ph.textContent = "running…";
+  out.appendChild(ph);
+  div.appendChild(out);
+  chat.el.appendChild(div);
   S.block = null;
+  S.mdBlock = null;
+  if (id) toolBlocks.set(id, { out, placeholder: ph });
 }
 
-function chatResult(ok: boolean, text: string) {
-  chat.line("  " + short(text, 300), ok ? "c-muted" : "c-error", true);
+function chatResult(ok: boolean, text: string, id?: string) {
+  const block = id ? toolBlocks.get(id) : undefined;
+  if (!block) {
+    chat.line("  " + short(text, 300), ok ? "c-muted" : "c-error", true);
+    return;
+  }
+  if (id) toolBlocks.delete(id);
+  const t = String(text);
+  const lines = t.split("\n");
+  const m = /^exit code: (-?\d+)/.exec(t);
+  const exitOk = ok && m && m[1] === "0";
+  const out = block.out;
+  out.innerHTML = "";
+  if (m) {
+    const head = document.createElement("div");
+    head.className = `tool-exit ${exitOk ? "c-ok" : "c-error"}`;
+    head.textContent = lines[0];
+    out.appendChild(head);
+  }
+  const body = lines.slice(m ? 1 : 0).join("\n").replace(/\n+$/, "");
+  if (body) {
+    const long = lines.length > OUT_COLLAPSE_LINES || t.length > OUT_COLLAPSE_CHARS;
+    if (long) {
+      const det = document.createElement("details");
+      det.className = "tool-out-d";
+      const sum = document.createElement("summary");
+      sum.className = "c-muted m";
+      sum.textContent = `${body.split("\n").length} lines of output`;
+      const pre = document.createElement("pre");
+      pre.textContent = body;
+      det.appendChild(sum);
+      det.appendChild(pre);
+      out.appendChild(det);
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = body;
+      out.appendChild(pre);
+    }
+  }
+  pinChatBottom();
 }
 
-function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number }) {
-  chat.line(`\nYou  [${t.task_type}]${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");
-  chat.line(t.prompt);
+
+function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number; skill?: string }) {
+  chat.line(`\nYou  [${t.task_type}]${t.skill ? `  ⚡ ${t.skill}` : ""}${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");
+  chat.mdBlock().append(t.prompt);
   for (const m of t.messages) {
     if (m.role === "assistant") {
       if (m.content) {
-        chat.line("\nAssistant", "c-ok b");
-        chat.line(String(m.content).replace(/^\n+/, ""));
+        // m.ts is set for new sessions; old saved sessions fall back to the turn's start time
+        chat.line(`\nAssistant${m.ts ? "  " + stampOf(m.ts) : t.created ? "  " + stampOf(t.created) : ""}`, "c-ok b");
+        chat.mdBlock().append(String(m.content).replace(/^\n+/, ""));
       }
       for (const tc of m.tool_calls ?? []) {
         let args: any = {};
         try { args = JSON.parse(tc.function.arguments || "{}"); } catch { args = { raw: tc.function.arguments }; }
-        chatTool(tc.function.name, typeof args === "object" && args ? args : {});
+        chatTool(tc.function.name, typeof args === "object" && args ? args : {}, "main", tc.id);
       }
     } else if (m.role === "tool") {
       const c = m.content ?? "";
-      chatResult(!c.startsWith("ERROR") && !c.startsWith("DENIED") && !c.startsWith("REJECTED"), c);
+      chatResult(!c.startsWith("ERROR") && !c.startsWith("DENIED") && !c.startsWith("REJECTED"), c, m.tool_call_id);
     }
   }
   chat.line(`-- ${t.status} --`, "c-muted");
@@ -340,9 +625,10 @@ async function refreshTurnList() {
     const li = document.createElement("li");
     li.dataset.id = t.id;
     li.title = t.prompt;
+    const skillTag = t.skill ? ` ⚡${t.skill}  ` : "";
     li.textContent = t.active
-      ? `${t.index}. [${t.status}] ${short(t.prompt, 60)}`
-      : `(branch) [${t.status}] ${short(t.prompt, 54)}`;
+      ? `${t.index}. [${t.status}] ${skillTag}${short(t.prompt, 60)}`
+      : `(branch) [${t.status}] ${skillTag}${short(t.prompt, 54)}`;
     if (!t.active) li.classList.add("branch");
     ul.appendChild(li);
   }
@@ -918,19 +1204,44 @@ async function openDumpsDialog(): Promise<void> {
   void load();
 }
 
+// built-in defaults mirroring backend AppConfig (config.py): used as the
+// dialog base when the backend is down (e.g. remote server unreachable and no
+// project was ever opened), so the fields render and Save produces a complete
+// config the backend will accept.
+const DEFAULT_SETTINGS = {
+  server: { provider: "openai_compat", base_url: "http://127.0.0.1:11434/v1", api_key: "EMPTY", model: "qwen3.8-27b", timeout: 900, connect_timeout: 10, bypass_proxy: true },
+  thinking: { effort: "medium", send_effort: true, enable_thinking: null, token_budget: null, max_think_chars: 0, extra_body: {} },
+  sampling: { temperature: 0.6, top_p: 0.95, max_tokens: null },
+  context: { max_tokens: 131072, compress_threshold: 0.95, compress_target: 0.6, algorithm: "summarize", keep_recent_units: 10, tool_output_max_chars: 12000 },
+  agent: { max_steps: 120, parallelism: 1, loop_limit: 3, auto_skills: true, failure_hint_after: 2, gdb_hint_after: 4 },
+  orchestrator: { max_subtasks: 8, subtask_max_steps: 20, planner_thinking: false, doc_analysis: true, confirm_each_stage: true },
+  paths: { project_root: "", prompt_dirs: [] },
+  debug: { prompt_dump: false },
+};
+
 async function settingsDialog(initialTab = "model"): Promise<boolean> {
   // the dialog may be opened while the backend is still starting / reconnecting
   // (boot, local<->remote switch): queue these RPCs until the socket is ready,
   // otherwise the Server/Model fields render empty and Save fails.
-  const strategiesR = await call("context_strategies", {}, { waitReady: true });
-  const strategies: string[] = (strategiesR && !strategiesR.__error) ? strategiesR.strategies : ["summarize", "truncate"];
+  // But when the backend is DOWN (e.g. remote server unreachable) the RPCs can
+  // never succeed - waiting would leave the dialog open for 35s with no
+  // feedback. Open immediately and use the built-in fallbacks instead.
+  const backendReady = !backendDown && !!(await window.api.getBackendUrl().catch(() => null));
+  // load the gui settings file (histories, theme) before rendering the dialog
+  await guiSettings();
+  let strategies: string[] = ["summarize", "truncate"];
+  if (backendReady) {
+    const strategiesR = await call("context_strategies", {}, { waitReady: true });
+    if (strategiesR && !strategiesR.__error) strategies = strategiesR.strategies;
+  }
   // no project open yet: fall back to the built-in defaults so the Server /
   // Model fields are editable (saving then writes the user-wide config only)
   let base = S.config;
-  if (!base) {
+  if (!base && backendReady) {
     const d = await call("default_config", {}, { waitReady: true });
     base = (d && !d.__error) ? d : null;
   }
+  if (!base) base = DEFAULT_SETTINGS;
   return new Promise((resolve) => {
     const modal = $("modal");
     modal.className = "modal wide anchored";
@@ -989,17 +1300,16 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       group("thinking", "Thinking") +
       group("sampling", "Sampling");
 
-    // ---- model history (per provider, localStorage)
-    const MODEL_HIST_KEY = "agent_ts_gui.model_history";
+    // ---- model history (per provider, gui settings file)
     function modelHistory(): Record<string, string[]> {
-      try { return JSON.parse(localStorage.getItem(MODEL_HIST_KEY) ?? "{}"); } catch { return {}; }
+      return (guiSettingsCache?.model_history as Record<string, string[]>) ?? {};
     }
     function recordModel(provider: string, model: string) {
       if (!model) return;
       const h = modelHistory();
       const list = h[provider] ?? [];
       h[provider] = [model, ...list.filter((x) => x !== model)].slice(0, 50);
-      try { localStorage.setItem(MODEL_HIST_KEY, JSON.stringify(h)); } catch { /* ignore */ }
+      updateGuiSettings({ model_history: h });
     }
     // guard: if the config has not loaded yet (Settings opened before the
     // project finished opening) the server fields may be absent - skip the
@@ -1024,15 +1334,14 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       providerSel.addEventListener("change", () => updateModelDl?.());
     }
 
-    // ---- base_url history (localStorage): quick-pick previously used URLs
-    const BASE_URL_HIST_KEY = "agent_ts_gui.base_url_history";
+    // ---- base_url history (gui settings file): quick-pick previously used URLs
     function baseUrlHistory(): string[] {
-      try { return JSON.parse(localStorage.getItem(BASE_URL_HIST_KEY) ?? "[]"); } catch { return []; }
+      return (guiSettingsCache?.base_url_history as string[]) ?? [];
     }
     function recordBaseUrl(url: string) {
       if (!url) return;
       const list = baseUrlHistory();
-      localStorage.setItem(BASE_URL_HIST_KEY, JSON.stringify([url, ...list.filter((x) => x !== url)].slice(0, 50)));
+      updateGuiSettings({ base_url_history: [url, ...list.filter((x) => x !== url)].slice(0, 50) });
     }
     const baseUrlInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="base_url"]');
     if (baseUrlInput) {
@@ -1045,15 +1354,14 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       urlDl.innerHTML = opts.map((u) => `<option value="${esc(u)}"></option>`).join("");
     }
 
-    // ---- api_key history (localStorage): quick-pick previously used keys
-    const API_KEY_HIST_KEY = "agent_ts_gui.api_key_history";
+    // ---- api_key history (gui settings file): quick-pick previously used keys
     function apiKeyHistory(): string[] {
-      try { return JSON.parse(localStorage.getItem(API_KEY_HIST_KEY) ?? "[]"); } catch { return []; }
+      return (guiSettingsCache?.api_key_history as string[]) ?? [];
     }
     function recordApiKey(key: string) {
       if (!key) return;
       const list = apiKeyHistory();
-      localStorage.setItem(API_KEY_HIST_KEY, JSON.stringify([key, ...list.filter((x) => x !== key)].slice(0, 50)));
+      updateGuiSettings({ api_key_history: [key, ...list.filter((x) => x !== key)].slice(0, 50) });
     }
     const apiKeyInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="api_key"]');
     if (apiKeyInput) {
@@ -1136,7 +1444,8 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     cPage.innerHTML =
       `<fieldset class="grp"><legend>Remote server</legend>` +
       `<div class="field"><span class="lbl">mode</span><select class="c-mode"><option value="local">local (this machine, auto-started)</option><option value="remote">remote (coder-agent-server on another machine)</option></select></div>` +
-      `<div class="field"><span class="lbl">host</span><input type="text" class="c-host"/></div>` +
+      `<div class="field"><span class="lbl">host</span><input type="text" class="c-host" list="host-dl"/></div>` +
+      `<datalist id="host-dl"></datalist>` +
       `<div class="field"><span class="lbl">port</span><input type="number" class="c-port"/></div>` +
       `<div class="field"><span class="lbl">token</span><input type="text" class="c-token" placeholder="shared secret (server started with --token)"/></div>` +
       `</fieldset>` +
@@ -1152,7 +1461,24 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       (cPage.querySelector(".c-host") as HTMLInputElement).value = c.host;
       (cPage.querySelector(".c-port") as HTMLInputElement).value = String(c.port);
       (cPage.querySelector(".c-token") as HTMLInputElement).value = c.token;
+      // host history (gui settings file): quick-pick previously used hosts.
+      // The current host:port is pinned first even if it is not recorded yet.
+      const hist: { host: string; port: number }[] = (guiSettingsCache?.host_history) ?? [];
+      const cur = { host: c.host, port: c.port };
+      const opts = hist.some((h) => h.host === cur.host && h.port === cur.port)
+        ? hist
+        : [cur, ...hist];
+      const dl = cPage.querySelector("#host-dl")!;
+      dl.innerHTML = opts.map((h) =>
+        `<option value="${esc(h.host)}" data-port="${h.port}">${esc(h.host)}:${h.port}</option>`).join("");
     })();
+    // picking a host from the history also fills the matching port
+    (cPage.querySelector(".c-host") as HTMLInputElement).addEventListener("change", (e) => {
+      const opt = (cPage.querySelector("#host-dl") as HTMLDataListElement)
+        .querySelector(`option[value="${(e.target as HTMLInputElement).value}"]`);
+      if (opt?.dataset.port)
+        (cPage.querySelector(".c-port") as HTMLInputElement).value = opt.dataset.port;
+    });
     // local mode always talks to this machine: keep the host field in sync
     (cPage.querySelector(".c-mode") as HTMLSelectElement).addEventListener("change", (e) => {
       if ((e.target as HTMLSelectElement).value === "local")
@@ -1178,7 +1504,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       } else {
         showMsg(cPage, true, "No change.");
       }
-      // close the dialog: the connection is applied and saved (or unchanged)
+      // close the dialog: the connection is applied and saved (or unchanged).
+      // If the dialog was opened while the backend was down (fields rendered
+      // from the built-in defaults), the reconnected backend re-opens the
+      // project, which re-reads the real config - so the next time Settings is
+      // opened the fields show the saved values.
       void refreshRemoteLabel();
       setTimeout(() => done(false), r.reconnected ? 400 : 1200);
     });
@@ -1194,11 +1524,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       `<div class="tip" style="font-size:11px;color:var(--text-soft2)">Applies immediately and is remembered for the next start. ` +
       `Light = the original look, Dark = VS Code style, Solarized Light = warm cream tones.</div>`;
     const themeSel = apPage.querySelector(".theme-sel") as HTMLSelectElement;
-    themeSel.value = currentTheme();
+    themeSel.value = (guiSettingsCache?.theme as ThemeId) ?? currentTheme();
     themeSel.addEventListener("change", () => {
       const id = themeSel.value as ThemeId;
       applyTheme(id);
-      localStorage.setItem(THEME_KEY, id);
+      updateGuiSettings({ theme: id });
     });
 
     // ---- debug tab (prompt dumps: every request sent to the LLM server)
@@ -1321,6 +1651,21 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       const btn = modal.querySelector(".yes") as HTMLButtonElement;
       btn.disabled = true;
       try {
+        // persist the connection (Remote server tab) too: Save must not only
+        // save the LLM config, otherwise a mode change (local<->remote) is
+        // lost when the dialog closes without "Apply & reconnect"
+        const cConn: { mode: "local" | "remote"; host: string; port: number; token: string } = {
+          mode: (cPage.querySelector(".c-mode") as HTMLSelectElement).value as "local" | "remote",
+          host: (cPage.querySelector(".c-host") as HTMLInputElement).value.trim() || "127.0.0.1",
+          port: Number((cPage.querySelector(".c-port") as HTMLInputElement).value) || 8931,
+          token: (cPage.querySelector(".c-token") as HTMLInputElement).value,
+        };
+        const cr = await window.api.setConnection({ ...cConn, root: S.root });
+        // the new connection is persisted to disk even when the (re)connect
+        // fails (e.g. remote server unreachable): it is used at next start, so
+        // warn on the connection page but still save the LLM config
+        if (!cr.ok) showMsg(cPage, false, `saved, but reconnect failed: ${String(cr.error)}`);
+        void refreshRemoteLabel();
         const r = await call("save_config", { config: collect() });
         if (r && r.__error) throw new Error(String(r.__error));
         for (const [name, text] of dirtyPrompts) await call("save_prompt", { name, text });
@@ -1423,10 +1768,21 @@ function send() {
   input.value = "";
   const task = ($("task-combo") as HTMLSelectElement).value;
   const taskType = task === "(auto)" ? null : task;
+  const skill = S.pendingSkill;
+  S.pendingSkill = null;
+  renderSkillChip();
   if (S.mode === 1) {
+    if (S.images.length) chat.line("\n[images are not supported in plan mode - removing them]", "c-warn");
+    S.images = [];
+    renderImgChips();
+    if (skill) chat.line(`\n[pinned skill "${skill}" is not supported in plan mode - ignoring it]`, "c-warn");
     call("submit_plan", { goal: prompt }).then((r) => afterSubmit(r));
   } else {
-    call("submit", { prompt, task_type: taskType }).then((r) => afterSubmit(r));
+    const images = S.images.length
+      ? S.images.map((im) => ({ name: im.name, data_url: im.dataUrl })) : undefined;
+    S.images = [];
+    renderImgChips();
+    call("submit", { prompt, task_type: taskType, images, skill: skill ?? undefined }).then((r) => afterSubmit(r));
   }
 }
 
@@ -1454,6 +1810,28 @@ async function resend() {
   S.thinkChars = 0;
 }
 
+// Render the images attached to the turn that just started: the data URLs
+// live in the turn's user message (session_turns), so fetch them by turn id.
+async function renderTurnImages() {
+  const r = await call("session_detail");
+  const turns = r?.turns ?? [];
+  const last = turns[turns.length - 1];
+  const content = last?.messages?.[0]?.content;
+  if (!Array.isArray(content)) return;
+  const urls = content
+    .filter((p: any) => p?.type === "image_url")
+    .map((p: any) => p.image_url?.url)
+    .filter(Boolean);
+  for (const url of urls) {
+    const div = document.createElement("div");
+    const img = document.createElement("img");
+    img.src = url;
+    img.style.cssText = "max-width:240px;max-height:160px;border-radius:6px;margin:4px 0;";
+    div.appendChild(img);
+    $("chat").appendChild(div);
+  }
+}
+
 function afterSubmit(r: any) {
   if (r && r.__error) {
     chat.line(`\n[error] ${r.__error}`, "c-error");
@@ -1474,10 +1852,14 @@ function onEvent(ev: AgentEvent) {
   const d = ev.data;
   if (k === "turn_started") {
     S.block = null;
+    S.mdBlock = null;
     thinking.clear();
     S.thinkChars = 0;
-    chat.line(`\nYou  [${d.task_type}]  ${stampOf(ev.ts)}`, "c-user");
-    chat.line(d.prompt);
+    chat.line(`\nYou  [${d.task_type}]${d.skill ? `  ⚡ ${d.skill}` : ""}  ${stampOf(ev.ts)}`, "c-user");
+    chat.mdBlock().append(d.prompt);
+    // show attached images (names only: the data URLs live in the turn's
+    // messages; fetch them from the saved turn's user message for display)
+    if ((d.images ?? []).length) void renderTurnImages();
     log(ev, `task type ${d.task_type}`);
     refreshTurnList();
     refreshSessionList();
@@ -1493,15 +1875,20 @@ function onEvent(ev: AgentEvent) {
     }
     // the header line already ends with a newline; drop the leading newlines
     // of the first content chunk so there is no double blank line
-    chat.write(S.blockFirst ? (d.text ?? "").replace(/^\n+/, "") : d.text);
+    if (S.blockFirst) {
+      S.mdBlock = chat.mdBlock();
+      S.mdBlock.append((d.text ?? "").replace(/^\n+/, ""));
+    } else {
+      S.mdBlock?.append(d.text ?? "");
+    }
     S.blockFirst = false;
   } else if (k === "tool_call") {
-    chatTool(d.name, d.args ?? {}, ev.agent_id);
+    chatTool(d.name, d.args ?? {}, ev.agent_id, d.id);
     log(ev, `${d.name} ${argsSummary(d.name, d.args ?? {})}`, "c-tool");
     const p = String((d.args ?? {}).path ?? "");
     if (d.name === "read_file" && p.toLowerCase().endsWith(".md")) S.pendingDocs.set(d.id ?? "", p);
   } else if (k === "tool_result") {
-    chatResult(!!d.ok, d.text ?? "");
+    chatResult(!!d.ok, d.text ?? "", d.id);
     log(ev, (d.ok ? "ok " : "FAILED ") + (d.text ?? ""), d.ok ? "" : "c-error");
     const doc = S.pendingDocs.get(d.id ?? "");
     if (doc) {
@@ -1562,6 +1949,7 @@ function onEvent(ev: AgentEvent) {
     if (k === "stage_started") {
       chat.line(`\n== stage ${d.index + 1}/${d.total}: ${(d.ids ?? []).join(", ") || "nothing to run"} ==`, "c-tool b");
       S.block = null;
+      S.mdBlock = null;
     }
   } else if (k === "doc_analysis") {
     docs.line(`=== ${d.subtask}: ${(d.docs ?? []).join(", ")}  (${d.source}) ===`, "b", true);
@@ -1735,8 +2123,180 @@ $("attach-btn").addEventListener("click", async () => {
   for (const f of files) await insertFile(f);
 });
 
-// Drag & drop files onto the prompt: insert their content.
 const inputEl = $("input") as HTMLTextAreaElement;
+
+// ------------------------------------------------------------- skill picker
+// Typing "/" at the very start of the prompt opens a picker over all skills
+// (builtin < user < project, from the skill_index RPC). Selecting one pins the
+// skill for the next prompt: it is sent as `skill` and the backend injects its
+// body into the system prompt. A chip above the textarea shows the pending
+// skill and can be removed.
+async function refreshSkills() {
+  if (!S.root) return;
+  const r = await call("skill_index");
+  if (r && r.__error) return;
+  S.skills = r.skills ?? [];
+  (window as any).__skillReady = true; // CDP-test hook
+}
+
+const SKILL_MENU = { el: null as HTMLElement | null, items: [] as typeof S.skills, hi: 0 };
+
+function skillMenuVisible(): boolean {
+  return !!(SKILL_MENU.el && SKILL_MENU.el.parentElement);
+}
+
+function skillMenuQuery(): string | null {
+  const v = inputEl.value;
+  if (!v.startsWith("/") || v.includes("\n")) return null;
+  const sp = v.indexOf(" ");
+  return sp === -1 ? v.slice(1) : v.slice(1, sp);
+}
+
+function updateSkillMenu() {
+  const q = skillMenuQuery();
+  if (q === null || S.busy) { closeSkillMenu(); return; }
+  const items = S.skills.filter((s) => s.name.toLowerCase().startsWith(q.toLowerCase()));
+  if (!items.length) { closeSkillMenu(); return; }
+  if (!SKILL_MENU.el) {
+    const el = document.createElement("div");
+    el.className = "skill-menu";
+    inputEl.parentElement!.insertBefore(el, inputEl);
+    SKILL_MENU.el = el;
+  }
+  SKILL_MENU.items = items;
+  SKILL_MENU.hi = 0;
+  renderSkillMenu();
+}
+
+function renderSkillMenu() {
+  const el = SKILL_MENU.el!;
+  el.innerHTML = "";
+  SKILL_MENU.items.forEach((s, i) => {
+    const row = document.createElement("div");
+    row.className = "skill-row" + (i === SKILL_MENU.hi ? " hi" : "");
+    row.title = s.path;
+    const nm = document.createElement("span");
+    nm.className = "nm";
+    nm.textContent = s.name;
+    const src = document.createElement("span");
+    src.className = "src";
+    src.textContent = s.source;
+    const desc = document.createElement("span");
+    desc.className = "desc";
+    desc.textContent = s.description;
+    row.append(nm, src, desc);
+    row.addEventListener("mouseenter", () => { SKILL_MENU.hi = i; renderSkillMenu(); });
+    row.addEventListener("mousedown", (e) => { e.preventDefault(); selectSkill(s); }); // mousedown: keep textarea focus
+    el.appendChild(row);
+  });
+  el.querySelector(".hi")?.scrollIntoView({ block: "nearest" });
+}
+
+function closeSkillMenu() {
+  SKILL_MENU.el?.remove();
+  SKILL_MENU.el = null;
+  SKILL_MENU.items = [];
+}
+
+function selectSkill(s: { name: string; description: string; path: string; source: string }) {
+  S.pendingSkill = s.name;
+  // drop the "/name" token from the prompt, keep the rest
+  const v = inputEl.value;
+  const sp = v.indexOf(" ");
+  inputEl.value = sp === -1 ? "" : v.slice(sp + 1);
+  renderSkillChip();
+  closeSkillMenu();
+  inputEl.focus();
+}
+
+function renderSkillChip() {
+  const el = $("skill-attach");
+  el.innerHTML = "";
+  if (!S.pendingSkill) { el.classList.add("hidden"); return; }
+  const s = S.skills.find((x) => x.name === S.pendingSkill);
+  el.classList.remove("hidden");
+  const chip = document.createElement("span");
+  chip.className = "skill-chip";
+  chip.title = s ? `${s.name} - ${s.description}\n${s.path}` : S.pendingSkill;
+  const nm = document.createElement("span");
+  nm.className = "nm";
+  nm.textContent = `⚡ ${S.pendingSkill}`;
+  const rm = document.createElement("span");
+  rm.className = "rm";
+  rm.textContent = "✕";
+  rm.title = "Remove pinned skill";
+  rm.addEventListener("click", () => { S.pendingSkill = null; renderSkillChip(); });
+  chip.append(nm, rm);
+  el.appendChild(chip);
+}
+
+inputEl.addEventListener("input", updateSkillMenu);
+inputEl.addEventListener("blur", () => setTimeout(closeSkillMenu, 150)); // let the mousedown land first
+
+// ------------------------------------------------------------- image attach
+// Images are kept as data URLs in S.images and sent as OpenAI vision content
+// parts with the prompt (the model sees them; the prompt text is unchanged).
+interface ImgAttach { name: string; dataUrl: string; }
+const MAX_IMG_BYTES = 20 * 1024 * 1024; // must match the main-process read-image cap
+const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+function renderImgChips() {
+  const el = $("img-attach");
+  el.innerHTML = "";
+  if (!S.images.length) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  S.images.forEach((im, i) => {
+    const chip = document.createElement("span");
+    chip.className = "img-chip";
+    chip.title = im.name;
+    const img = document.createElement("img");
+    img.src = im.dataUrl;
+    const nm = document.createElement("span");
+    nm.className = "nm";
+    nm.textContent = im.name;
+    const rm = document.createElement("span");
+    rm.className = "rm";
+    rm.textContent = "✕";
+    rm.title = "Remove";
+    rm.addEventListener("click", () => { S.images.splice(i, 1); renderImgChips(); });
+    chip.append(img, nm, rm);
+    el.appendChild(chip);
+  });
+}
+
+function addImage(name: string, dataUrl: string) {
+  S.images.push({ name, dataUrl });
+  renderImgChips();
+}
+
+$("attach-img-btn").addEventListener("click", async () => {
+  const files = await window.api.pickImages();
+  for (const f of files) {
+    const r = await window.api.readImage(f);
+    if (r.error) { chat.line(`\n[could not attach ${f}: ${r.error}]`, "c-error"); continue; }
+    addImage(r.name!, r.dataUrl!);
+  }
+  ($("input") as HTMLTextAreaElement).focus();
+});
+
+// Paste an image from the clipboard into the prompt.
+inputEl.addEventListener("paste", (e) => {
+  const items = Array.from(e.clipboardData?.items ?? []);
+  const imgs = items.filter((it) => it.type.startsWith("image/"));
+  if (!imgs.length) return;
+  e.preventDefault();
+  for (const it of imgs) {
+    const f = it.getAsFile();
+    if (!f) continue;
+    if (f.size > MAX_IMG_BYTES) { chat.line(`\n[image ${f.name || "pasted"} too large (max 20 MB)]`, "c-warn"); continue; }
+    const reader = new FileReader();
+    reader.onload = () => addImage(f.name || `pasted-${Date.now()}.png`, String(reader.result));
+    reader.readAsDataURL(f);
+  }
+});
+
+// Drag & drop files onto the prompt: images become attachments, text files
+// are inserted as <file> blocks.
 inputEl.addEventListener("dragover", (e) => {
   e.preventDefault();
   e.dataTransfer!.dropEffect = "copy";
@@ -1745,7 +2305,15 @@ inputEl.addEventListener("drop", async (e) => {
   e.preventDefault();
   const files = Array.from(e.dataTransfer!.files).map((f: any) => f.path).filter(Boolean);
   if (!files.length) return; // plain text drop: let the browser handle it
-  for (const f of files) await insertFile(f);
+  for (const f of files) {
+    if (IMG_EXT.test(f)) {
+      const r = await window.api.readImage(f);
+      if (r.error) chat.line(`\n[could not attach ${f}: ${r.error}]`, "c-error");
+      else addImage(r.name!, r.dataUrl!);
+    } else {
+      await insertFile(f);
+    }
+  }
 });
 
 // ------------------------------------------------------------------ wiring
@@ -1754,7 +2322,16 @@ $("resend-btn").addEventListener("click", resend);
 $("input").addEventListener("keydown", (e) => {
   // ignore Enter while an IME (e.g. Chinese pinyin) composition is in progress
   if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); send(); }
+  // the "/" skill picker owns the navigation keys while it is open
+  if (skillMenuVisible()) {
+    if (e.key === "ArrowDown") { e.preventDefault(); SKILL_MENU.hi = (SKILL_MENU.hi + 1) % SKILL_MENU.items.length; renderSkillMenu(); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); SKILL_MENU.hi = (SKILL_MENU.hi - 1 + SKILL_MENU.items.length) % SKILL_MENU.items.length; renderSkillMenu(); return; }
+    if (e.key === "Tab") { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
+    if (e.key === "Escape") { e.preventDefault(); closeSkillMenu(); return; }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
+  }
+  // Enter sends; Shift+Enter inserts a newline
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $("stop-btn").addEventListener("click", () => {
   call("cancel");
@@ -1767,6 +2344,7 @@ $("effort-combo").addEventListener("change", (e) => {
   S.effort = (e.target as HTMLSelectElement).value;
 });
 $("server-ctx-btn").addEventListener("click", refreshServerInfo);
+$("compact-btn").addEventListener("click", compactContext);
 $("new-session-btn").addEventListener("click", async () => {
   if (S.busy || !S.root) return;
   const r = await call("new_session");
@@ -1974,6 +2552,72 @@ function addRemoteProject(): Promise<string | null> {
   });
 }
 
+// local "add project": a text input (the fast path - most users know the
+// path, and it is friendlier on Linux than the native dialog) validated
+// through the list_dir RPC (which also expands ~), with the native folder
+// picker as a "Browse..." fallback.
+function addLocalProject(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const bd = document.createElement("div");
+    bd.className = "modal-backdrop stacked show";
+    bd.innerHTML =
+      `<div class="modal prompt"><div class="head">Add project (on this machine)</div>` +
+      `<div class="body"><div class="field"><input type="text" class="lpath" placeholder="/path/to/project"/></div>` +
+      `<div class="tip" style="font-size:11px;color:var(--text-soft2);margin-top:6px">Path on this machine (~ is expanded). ` +
+      `Or use Browse... for the native folder dialog.</div>` +
+      `<div class="msg"></div></div>` +
+      `<div class="foot"><button class="browse">Browse...</button><span class="flex1"></span>` +
+      `<button class="no">Cancel</button><button class="primary yes">Add</button></div></div>`;
+    document.body.appendChild(bd);
+    const input = bd.querySelector<HTMLInputElement>(".lpath")!;
+    const msg = bd.querySelector(".msg")!;
+    const addBtn = bd.querySelector(".yes") as HTMLButtonElement;
+    const browseBtn = bd.querySelector(".browse") as HTMLButtonElement;
+    input.focus();
+    let busy = false;
+    const close = () => { bd.remove(); };
+
+    async function validate(): Promise<string | null> {
+      const raw = input.value.trim();
+      if (!raw) { msg.className = "msg err"; msg.textContent = "Enter a path first."; return null; }
+      const r = await call("list_dir", { path: raw });
+      if (r && r.__error) {
+        msg.className = "msg err";
+        msg.textContent = `Not a directory on this machine: ${raw}\n${r.__error}`;
+        return null;
+      }
+      msg.className = "msg"; msg.textContent = "";
+      return r.path;
+    }
+
+    async function doAdd() {
+      if (busy) return;
+      busy = true;
+      addBtn.disabled = true;
+      addBtn.textContent = "Checking...";
+      const dir = await validate();
+      busy = false;
+      addBtn.disabled = false;
+      addBtn.textContent = "Add";
+      if (!dir) return;
+      close();
+      resolve(dir);
+    }
+    addBtn.addEventListener("click", () => void doAdd());
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") void doAdd(); });
+    browseBtn.addEventListener("click", async () => {
+      browseBtn.disabled = true;
+      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
+      // the native picker, which a headless test cannot drive.
+      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
+      const dir = await pick();
+      browseBtn.disabled = false;
+      if (dir) input.value = dir;
+    });
+    bd.querySelector(".no")!.addEventListener("click", () => { close(); resolve(null); });
+  });
+}
+
 // remote directory browser: a simple path bar + entry list via the list_dir RPC
 function browseRemoteDir(initial: string): Promise<string | null> {
   return new Promise((resolve) => {
@@ -2035,7 +2679,7 @@ async function projectsDialog(): Promise<void> {
     `<button class="rename">Rename</button><button class="del">Delete</button></div>` +
     `<div class="tip" style="font-size:11px;color:var(--text-soft2)">${remoteMode
       ? "Projects live on the machine the agent server runs on (type the path, e.g. ~/mygitee/tmp). "
-      : "Projects live on this machine (native folder dialog). "}Projects are remembered by name.</div></div>` +
+      : "Projects live on this machine (type the path, e.g. ~/mygitee/tmp, or Browse...). "}Projects are remembered by name.</div></div>` +
     `<div class="foot"><button class="open">Open</button><span class="flex1"></span><button class="primary yes">Close</button></div>`;
   const listEl = modal.querySelector(".projlist")!;
   const msg = modal.querySelector(".msg")!;
@@ -2043,7 +2687,7 @@ async function projectsDialog(): Promise<void> {
 
   function render() {
     listEl.innerHTML = list.map((p, i) =>
-      `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}">` +
+      `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}" title="Double-click to open">` +
       `<span class="pname">${esc(p.name)}${p.name === last ? "  (last)" : ""}</span>` +
       `<span class="pmode">${p.mode}</span><span class="ppath">${esc(p.path)}</span></div>`).join("");
   }
@@ -2072,20 +2716,12 @@ async function projectsDialog(): Promise<void> {
     void openProjectNamed(selected.name, selected.mode, selected.path);
   });
 
-  // add a project for the current connection mode: native folder picker in
-  // local mode, path text input (validated via list_dir, with the directory
-  // browser as fallback) in remote mode. The saved project's mode is the
+  // add a project for the current connection mode: a path text input in both
+  // modes (validated via list_dir, with the native folder picker / directory
+  // browser as "Browse..." fallback). The saved project's mode is the
   // connection mode, so it only shows in the matching dialog.
   modal.querySelector(".add-project")!.addEventListener("click", async () => {
-    let dir: string | null = null;
-    if (remoteMode) {
-      dir = await addRemoteProject();
-    } else {
-      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
-      // the native picker, which a headless test cannot drive.
-      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
-      dir = await pick();
-    }
+    const dir = remoteMode ? await addRemoteProject() : await addLocalProject();
     if (!dir) return;
     const name = await promptModal("Project name:", dir.split(/[\\/]/).filter(Boolean).pop() ?? dir);
     if (!name) return;
@@ -2258,13 +2894,20 @@ initInputSplitter();
 // ------------------------------------------------------------------- boot
 let backendDown = false;
 
-function showBackendBanner(code: number | null) {
+async function showBackendBanner(code: number | null) {
   backendDown = true;
   setBusy(false);
   if (document.getElementById("backend-banner")) return; // never stack two banners
   const bar = document.createElement("div");
   bar.id = "backend-banner";
-  bar.innerHTML = `Backend process exited (code=${code}). <button class="primary restart">Restart backend</button>`;
+  // remote mode: no local process died - the remote server is unreachable
+  const mode = await window.api.getConnMode().catch(() => "local");
+  if (mode === "remote") {
+    const c = await window.api.getConnection().catch(() => null);
+    bar.innerHTML = `Cannot connect to remote server${c ? ` (${c.host}:${c.port})` : ""}. <button class="primary restart">Retry connection</button>`;
+  } else {
+    bar.innerHTML = `Backend process exited (code=${code}). <button class="primary restart">Restart backend</button>`;
+  }
   bar.querySelector(".restart")!.addEventListener("click", async () => {
     // remove the banner first: while the restart is in flight the main process
     // sends "backend-url", and the onBackendUrl listener must not race with us
@@ -2282,7 +2925,10 @@ function showBackendBanner(code: number | null) {
     S.pendingRoot = null;
     if (r) await openProject(r);
   });
-  document.body.appendChild(bar);
+  // insert between the title bar and the toolbar: the banner must push the
+  // toolbar down instead of covering it (covering it hid the Settings button
+  // and made it unreachable while the remote server was down)
+  $("toolbar").before(bar);
 }
 
 let bootDone = false; // boot() owns backend-exit handling until it finishes

@@ -37,12 +37,50 @@ from .config import AppConfig, load_config, save_config
 from .context.compression import available_strategies
 from .engine import Engine, _serialised
 from .events import EventBus
+from . import knowledge
 from .llm import LLMProvider, create_provider, fetch_context_info
 from .orchestrator import Plan, StageReport
 from .prompts import PromptBuilder, PromptSections
 from .session import Session
 
 ProviderFactory = Optional[Callable[[], LLMProvider]]  # injectable for tests
+
+# One server per machine: the launcher scripts (coder-agent-server.sh/.bat) also
+# check pidfile/port, but the lock here is the authoritative guard - it also
+# stops a second instance started directly from the binary (or on another port).
+# The lock lives in the user's agent dir, NOT next to the executable: a
+# PyInstaller onefile binary unpacks to a temp dir, and the lock must survive
+# across restarts from different install locations.
+# EXEMPTION: the GUI spawns its own backend (env CODER_AGENT_GUI=1). That
+# instance is owned by the GUI (it is killed with the window), so it must NOT
+# be blocked by a standalone server - otherwise a server left running from a
+# previous session makes every GUI start fail with "already running".
+_LOCK_FD: Any = None  # module-level: must stay referenced for the process lifetime
+
+
+def _acquire_single_instance_lock() -> bool:
+    """True if this process owns the single-instance lock; False if one is running."""
+    global _LOCK_FD
+    import os
+    if os.environ.get("CODER_AGENT_GUI") == "1":
+        return True  # GUI-owned backend: no single-instance restriction
+    lock_path = Path.home() / ".coder_agent" / "server.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            if not os.path.getsize(str(lock_path)):
+                os.write(fd, str(os.getpid()).encode())  # locking needs a non-empty range
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 4)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_FD = fd  # keep the fd open (and referenced) for the whole process
+        return True
+    except (OSError, BlockingIOError):
+        return False
 
 
 # --------------------------------------------------------------- async asks
@@ -169,6 +207,7 @@ class Server:
             "test_connection": self.test_connection,
             "context_info": self.context_info,
             "context_estimate": self.context_estimate,
+            "compact_context": self.compact_context,
             "task_types": self.task_types,
             "system_prompt": self.system_prompt,
             "prompt_dumps": self.prompt_dumps,
@@ -181,6 +220,7 @@ class Server:
             "prompt_source": self.prompt_source,
             "save_prompt": self.save_prompt,
             "revert_prompt": self.revert_prompt,
+            "skill_index": self.skill_index,
             "approval_policy": self.approval_policy,
             "save_approval_policy": self.save_approval_policy,
             "context_strategies": self.context_strategies,
@@ -306,7 +346,20 @@ class Server:
     def submit(self, p: dict) -> dict:
         e = self._require_engine()
         prompt, task_type = p.get("prompt", ""), p.get("task_type")
-        return self._start_turn(lambda: e.submit(prompt, task_type))
+        images = p.get("images") or None  # [{name, data_url}] vision input
+        skill = p.get("skill") or None  # user-pinned skill, injected into the system prompt
+        if skill and skill not in knowledge.load_skills(e.root):
+            raise RuntimeError(f"unknown skill: {skill}")
+        return self._start_turn(lambda: e.submit(prompt, task_type, images, skill))
+
+    def skill_index(self, p: dict) -> dict:
+        """All skills (builtin < user < project merged), for the GUI's "/" picker."""
+        e = self._require_engine()
+        skills = [
+            {"name": s.name, "description": s.description, "path": s.shown_path(e.root), "source": s.source}
+            for s in knowledge.load_skills(e.root).values()
+        ]
+        return {"skills": skills}
 
     def list_dir(self, p: dict) -> dict:
         """List a directory on the machine the server runs on.
@@ -426,6 +479,20 @@ class Server:
         msgs = e.session.build_messages()
         return {"tokens": e.ctx_mgr.tokens(msgs), "max_tokens": e.config.context.max_tokens}
 
+    def compact_context(self, p: dict) -> dict:
+        """Manually compress the current session context (same algorithm as the automatic
+        compression, runs in a worker thread because the summarizer may call the LLM)."""
+        e = self._require_engine()
+        if self._busy:
+            raise RuntimeError("cannot compact while a turn is running")
+        self._busy = True
+        try:
+            before, after, algorithm = e.compact()
+        finally:
+            self._busy = False
+        return {"ok": True, "before": before, "after": after, "algorithm": algorithm,
+                "max_tokens": e.config.context.max_tokens}
+
     def task_types(self, p: dict) -> dict:
         e = self._require_engine()
         return {"task_types": e.task_types.names()}
@@ -441,6 +508,7 @@ class Server:
                 "id": t.id,
                 "prompt": t.prompt,
                 "task_type": t.task_type,
+                "skill": t.skill,
                 "status": t.status,
                 "created": t.created,
                 "active": t.id in active,
@@ -526,6 +594,7 @@ class Server:
                 "id": t.id,
                 "prompt": t.prompt,
                 "task_type": t.task_type,
+                "skill": t.skill,
                 "status": t.status,
                 "created": t.created,
                 "messages": _jsonable(t.display_messages()),
@@ -760,6 +829,14 @@ def run(argv: list[str], provider_factory: ProviderFactory = None) -> int:
     # A server reachable from other machines must not run unauthenticated: the
     # token is the only thing standing between a LAN peer and full control of
     # the agent (it can run commands and write files as the server user).
+    # One server per machine: if a previous instance is still running, say so
+    # and exit (the launcher scripts print the same hint for their pidfile path).
+    if not _acquire_single_instance_lock():
+        print("coder-agent-server already running (lock at "
+              f"{Path.home() / '.coder_agent' / 'server.lock'}); one server per machine, stop it first",
+              file=sys.stderr, flush=True)
+        return 1
+
     if args.host not in ("127.0.0.1", "localhost") and not args.token:
         print("WARNING: binding to a non-loopback interface without --token. "
               "Anyone on the network can drive this agent. Use --token <secret> "

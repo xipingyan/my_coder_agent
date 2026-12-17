@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain, dialog, Menu } from "electron";
 import { spawn, ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import WebSocket from "ws";
 import { backendUrlFromLine } from "./backend-output";
 
@@ -63,6 +64,45 @@ function saveConn(c: Connection) {
   try { fs.writeFileSync(connFile(), JSON.stringify(c, null, 2)); } catch { /* ignore */ }
 }
 
+// ------------------------------------------------------------- gui settings
+// GUI-local, non-sensitive settings + history, shared with the user across
+// projects: ~/.coder_agent/config_settings_remote_server.json. Owned by the
+// Electron main process only (the backend's config.toml is a different file).
+// No tokens / secrets are stored here.
+interface GuiSettings {
+  host_history?: { host: string; port: number }[];
+  model_history?: Record<string, string[]>;
+  base_url_history?: string[];
+  api_key_history?: string[];
+  theme?: string;
+}
+function guiSettingsFile(): string {
+  return path.join(os.homedir(), ".coder_agent", "config_settings_remote_server.json");
+}
+function loadGuiSettings(): GuiSettings {
+  try {
+    if (fs.existsSync(guiSettingsFile())) return JSON.parse(fs.readFileSync(guiSettingsFile(), "utf8"));
+  } catch { /* ignore */ }
+  return {};
+}
+function saveGuiSettings(patch: Record<string, any>) {
+  const next: GuiSettings = { ...loadGuiSettings(), ...patch };
+  const f = guiSettingsFile();
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify(next, null, 2));
+  } catch { /* ignore */ }
+}
+// remember a remote host:port the GUI connected to (newest first, dedup, cap 50)
+function recordHostHistory(host: string, port: number) {
+  if (!host) return;
+  const list = (loadGuiSettings().host_history ?? []).filter(
+    (h) => !(h.host === host && h.port === port)
+  );
+  list.unshift({ host, port: Number(port) || 8931 });
+  saveGuiSettings({ host_history: list.slice(0, 50) });
+}
+
 // ------------------------------------------------------------- backend proc
 function startBackend(root: string | null): Promise<string> {
   const bi = backendInfo();
@@ -70,7 +110,13 @@ function startBackend(root: string | null): Promise<string> {
   if (root) args.push("--root", root);
   console.log("[main] starting backend:", bi.cmd, "root =", root);
   return new Promise((resolve, reject) => {
-    const proc = spawn(bi.cmd, args, { cwd: bi.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // CODER_AGENT_GUI: marks this backend as GUI-owned so the server's
+    // single-instance lock does not reject it when a standalone server is
+    // already running (the GUI kills its own backend with the window).
+    const proc = spawn(bi.cmd, args, {
+      cwd: bi.cwd, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CODER_AGENT_GUI: "1" },
+    });
     backend = proc;
     if (quitting) {
       // the app is shutting down (window closed while a restart was in flight):
@@ -319,6 +365,30 @@ app.whenReady().then(() => {
     const r = await dialog.showOpenDialog(window, { properties: ["openFile", "multiSelections"] });
     return r.canceled ? [] : r.filePaths;
   });
+  ipcMain.handle("pick-images", async () => {
+    if (!window) return [];
+    const r = await dialog.showOpenDialog(window, {
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+  const IMG_MIME: Record<string, string> = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+  };
+  ipcMain.handle("read-image", (_e, p: string): { dataUrl?: string; name?: string; error?: string } => {
+    try {
+      const ext = path.extname(p).toLowerCase();
+      const mime = IMG_MIME[ext];
+      if (!mime) return { error: `not a supported image (${ext})` };
+      const buf = fs.readFileSync(p);
+      if (buf.length > 20 * 1024 * 1024) return { error: "image too large (max 20 MB)" };
+      return { dataUrl: `data:${mime};base64,${buf.toString("base64")}`, name: path.basename(p) };
+    } catch (e: any) {
+      return { error: String(e?.message ?? e) };
+    }
+  });
   ipcMain.handle("read-file", (_e, p: string): { content?: string; error?: string } => {
     try {
       const buf = fs.readFileSync(p);
@@ -334,6 +404,10 @@ app.whenReady().then(() => {
   });
   ipcMain.handle("get-connection", () => conn);
   ipcMain.handle("conn-mode", () => conn.mode);
+  ipcMain.handle("get-gui-settings", (): GuiSettings => loadGuiSettings());
+  ipcMain.handle("save-gui-settings", (_e, patch: Record<string, any>) => {
+    saveGuiSettings(patch ?? {});
+  });
   ipcMain.handle("set-connection", async (_e, c: object) => {
     reconnecting = true; // cleared when the old proc's exit handler fires (or on timeout)
     setTimeout(() => { reconnecting = false; }, 15000);
@@ -350,6 +424,7 @@ app.whenReady().then(() => {
     if (next.mode === conn.mode && next.host === conn.host && next.port === conn.port && next.token === conn.token)
       return { ok: true, reconnected: false };
     saveConn(next);
+    if (next.mode === "remote") recordHostHistory(next.host, next.port);
     // reconnect in place: drop the old connection, then start/connect the new one
     stopReconnect(); // the old socket's close event must not start a remote reconnect
     if (backend) {

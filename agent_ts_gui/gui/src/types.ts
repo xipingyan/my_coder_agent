@@ -24,6 +24,8 @@ export interface Api {
   onEvent: (cb: (ev: AgentEvent) => void) => void;
   pickDirectory: () => Promise<string | null>;
   pickFiles: () => Promise<string[]>;
+  pickImages: () => Promise<string[]>;
+  readImage: (p: string) => Promise<{ dataUrl?: string; name?: string; error?: string }>;
   readFile: (p: string) => Promise<{ content?: string; error?: string }>;
   getLastProject: () => Promise<string | null>;
   setLastProject: (p: string) => Promise<void>;
@@ -31,10 +33,13 @@ export interface Api {
   getConnection: () => Promise<Connection>;
   getConnMode: () => Promise<"local" | "remote">;
   setConnection: (c: Connection & { root?: string | null }) => Promise<{ ok: boolean; reconnected?: boolean; url?: string; error?: string }>;
+  getGuiSettings: () => Promise<GuiSettings>;
+  saveGuiSettings: (patch: Record<string, any>) => Promise<void>;
   winMinimize: () => Promise<void>;
   winToggleMaximize: () => Promise<boolean>;
   winIsMaximized: () => Promise<boolean>;
   winClose: () => Promise<void>;
+  openExternal: (url: string) => void;
 }
 
 export interface Connection {
@@ -42,6 +47,15 @@ export interface Connection {
   host: string;
   port: number;
   token: string;
+}
+
+// GUI-local settings persisted in ~/.coder_agent/config_settings_remote_server.json
+export interface GuiSettings {
+  host_history?: { host: string; port: number }[];
+  model_history?: Record<string, string[]>;
+  base_url_history?: string[];
+  api_key_history?: string[];
+  theme?: string;
 }
 
 declare global {

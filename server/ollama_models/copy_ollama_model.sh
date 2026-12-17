@@ -5,12 +5,12 @@
 
 set -euo pipefail
 
-MODEL_NAME="${1:-smtek/Swift-Qwen3.8-27B:latest}"
+MODEL_NAME="${1:-smtek/Swift-Qwen3.8-27B:map-k4v}"
 
 # ---------- 解析模型名 ----------
 parse_model() {
     local name="$1"
-    local tag="latest"
+    local tag="map-k4v"
     if [[ "$name" == *:* ]]; then
         tag="${name##*:}"
         name="${name%:*}"
@@ -32,13 +32,13 @@ echo "   registry=$REGISTRY namespace=$NAMESPACE model=$MODEL tag=$TAG"
 
 # ---------- 定位 Ollama 模型目录 ----------
 OLLAMA_MODELS_DIR=""
-for dir in "${OLLAMA_MODELS:-}" "$HOME/.ollama/models" "/var/lib/ollama/models" "/usr/share/ollama/.ollama/models"; do
+for dir in "${OLLAMA_MODELS:-}" "/var/lib/ollama/models" "/usr/share/ollama/.ollama/models"; do
     if [ -n "$dir" ] && [ -d "$dir/blobs" ]; then
         OLLAMA_MODELS_DIR="$dir"
         break
     fi
 done
-[ -z "$OLLAMA_MODELS_DIR" ] && { echo "❌ 找不到 Ollama 模型目录。" >&2; exit 1; }
+[ -z "$OLLAMA_MODELS_DIR" ] && { echo "❌ 找不到 Ollama 模型目录。or try sudo " >&2; exit 1; }
 echo "✅ 模型目录: $OLLAMA_MODELS_DIR"
 
 # ---------- 定位 manifest：精确路径优先，失败则自动搜索 ----------

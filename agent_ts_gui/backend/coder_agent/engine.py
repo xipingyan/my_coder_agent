@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -10,6 +11,7 @@ from .agent import Agent, AgentResult, Approver
 from .approval import ApprovalPolicy
 from .config import AppConfig
 from .context import ContextManager
+from . import knowledge
 from .events import EventBus
 from .llm import LLMError, LLMProvider, create_provider
 from .orchestrator import Orchestrator, Plan, PlanError, PlanResult, Planner, StageConfirm
@@ -68,17 +70,45 @@ class Engine:
     def cancel(self) -> None:
         self.cancel_event.set()
 
+    def _skill_extra(self, skill: Optional[str]) -> str:
+        """System-prompt addendum for a user-pinned skill ("" when none)."""
+        if not skill:
+            return ""
+        s = knowledge.load_skills(self.root).get(skill)
+        if s is None:
+            raise RuntimeError(f"unknown skill: {skill}")
+        return (f"# Pinned skill: {s.name}\n"
+                f"The user explicitly pinned this skill for the current turn. "
+                f"Follow it; read {s.shown_path(self.root)} if you need the full text.\n\n"
+                + s.body)
+
     # ----------------------------------------------------------------- run
-    def submit(self, prompt: str, task_type: Optional[str] = None) -> AgentResult:
-        """Run one user turn to completion (blocking - call from a worker thread)."""
+    def submit(self, prompt: str, task_type: Optional[str] = None,
+               images: Optional[list[dict]] = None, skill: Optional[str] = None) -> AgentResult:
+        """Run one user turn to completion (blocking - call from a worker thread).
+
+        ``images``: optional list of ``{"name": str, "data_url": "data:...;base64,..."}``
+        attached to the user message as OpenAI content parts (vision input).
+        ``skill``: name of a skill the user pinned for this turn; its body is
+        appended to the system prompt so the agent MUST follow it.
+        """
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("a turn is already running")
         try:
+            skill_extra = self._skill_extra(skill)
             self.cancel_event.clear()
             tt = self.task_types.get(task_type or self.task_types.detect(prompt))
-            turn = self.session.new_turn(prompt, tt.name)
+            content = None
+            if images:
+                content = [{"type": "text", "text": prompt}] + [
+                    {"type": "image_url", "image_url": {"url": im["data_url"]}}
+                    for im in images if im.get("data_url")
+                ]
+            turn = self.session.new_turn(prompt, tt.name, content, skill=skill or "")
             self.session.save()
-            self.bus.emit("turn_started", turn_id=turn.id, task_type=tt.name, prompt=prompt)
+            self.bus.emit("turn_started", turn_id=turn.id, task_type=tt.name, prompt=prompt,
+                          images=[im.get("name", "") for im in images] if images else [],
+                          skill=skill or "")
 
             provider = self._provider_override or create_provider(self.config)
             registry = self.registry.subset(tt.tools) if tt.tools else self.registry
@@ -94,7 +124,7 @@ class Engine:
                 "main", provider, registry, tool_ctx, self.policy, self.approver,
                 self.ctx_mgr, self.bus, self.config.agent, self.config.thinking, self.cancel_event,
             )
-            system = PromptBuilder(self.root, self.task_types, self.sections).build(tt)
+            system = PromptBuilder(self.root, self.task_types, self.sections).build(tt, extra=skill_extra)
             messages = [{"role": "system", "content": system}, *self.session.build_messages()]
 
             def on_append(msg: dict) -> None:
@@ -162,13 +192,48 @@ class Engine:
             except (PlanError, LLMError) as e:
                 text = f"Planning failed: {e}"
                 self.bus.emit("error", "planner", text=text)
-            turn.messages.append({"role": "assistant", "content": text})
+            turn.messages.append({"role": "assistant", "content": text, "ts": time.time()})
             self.session.finish_turn(turn, status, text)
             self.bus.emit("turn_finished", turn_id=turn.id, status=status, error="")
             self.bus.emit("status", state="idle", detail="")
             return result
         finally:
             self._lock.release()
+
+    # ---------------------------------------------------------- compaction
+    def compact(self) -> tuple[int, int, str]:
+        """Manually compress the session context. Returns (before, after, algorithm)."""
+        if self._lock.locked():
+            raise RuntimeError("cannot compact while a turn is running")
+        path = self.session.path()
+        if not path:
+            raise RuntimeError("no turns to compact")
+        # Build full message list (with system prompt) for the compression algorithm
+        system = PromptBuilder(self.root, self.task_types, self.sections).build(
+            self.task_types.get("general"))
+        msgs = [{"role": "system", "content": system}, *self.session.build_messages()]
+        provider = self._provider_override or create_provider(self.config)
+        cancel = self.cancel_event
+
+        def _summarize(m: list[dict]) -> str:
+            self.bus.emit("status", state="waiting_model", detail="summarising old context")
+            return provider.complete(m, cancel, thinking=False, max_tokens=1500)
+
+        self.bus.emit("status", state="waiting_model", detail="compressing context")
+        new_msgs, info = self.ctx_mgr.compress(msgs, None, _summarize)
+        # Strip system messages from the result for storage
+        new_no_system = [m for m in new_msgs if m.get("role") != "system"]
+        # Update the last turn on the active path: the compressed history becomes
+        # its base and its own messages move to the archive (display only), exactly
+        # like the on_compact callback of a running turn.
+        last = path[-1]
+        last.archive.extend(last.messages)
+        last.messages = []
+        last.base_messages = new_no_system
+        self.session.save()
+        self.bus.emit("context_compressed", before=info.before, after=info.after, algorithm=info.algorithm)
+        self.bus.emit("status", state="idle", detail="")
+        return info.before, info.after, info.algorithm
 
     # ------------------------------------------------------ rewind / edit
     def rewind(self, turn_id: str, keep_branch: bool = False) -> tuple[list[str], bool]:
