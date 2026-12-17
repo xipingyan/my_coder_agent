@@ -16,6 +16,7 @@ await build({
 // renderer: copy static assets, then bundle app.ts over them
 rmSync("dist/renderer", { recursive: true, force: true });
 cpSync("src/renderer", "dist/renderer", { recursive: true });
+cpSync("node_modules/@xterm/xterm/css/xterm.css", "dist/renderer/xterm.css");
 await build({
   entryPoints: ["src/renderer/app.ts"],
   outfile: "dist/renderer/app.js",

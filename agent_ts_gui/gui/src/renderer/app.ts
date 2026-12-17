@@ -2,6 +2,8 @@
 import type { AgentEvent, ReplyMsg } from "../types";
 import { marked } from "marked";
 import hljs from "highlight.js";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
 
 // ------------------------------------------------------------------ helpers
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -46,6 +48,36 @@ const THEMES = [
 ] as const;
 type ThemeId = (typeof THEMES)[number]["id"];
 
+interface TermInstance {
+  id: string;
+  label: string;
+  term: Terminal;
+  fit: FitAddon;
+  el: HTMLElement;
+  tab: HTMLElement;
+  exited: boolean;
+}
+const TERMS = new Map<string, TermInstance>();
+
+function xtermTheme(id: ThemeId): ITheme {
+  if (id === "dark") {
+    return {
+      background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4",
+      selectionBackground: "#264f78",
+    };
+  }
+  if (id === "solarized") {
+    return {
+      background: "#fdf6e3", foreground: "#586e75", cursor: "#586e75",
+      selectionBackground: "#d8cfa8",
+    };
+  }
+  return {
+    background: "#ffffff", foreground: "#222222", cursor: "#222222",
+    selectionBackground: "#cfe3f7",
+  };
+}
+
 function currentTheme(): ThemeId {
   const t = localStorage.getItem(THEME_KEY);
   return THEMES.some((x) => x.id === t) ? (t as ThemeId) : "light";
@@ -53,6 +85,7 @@ function currentTheme(): ThemeId {
 function applyTheme(id: ThemeId) {
   if (id === "light") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = id;
+  for (const inst of TERMS.values()) inst.term.options.theme = xtermTheme(id);
 }
 applyTheme(currentTheme());
 // the theme now lives in the gui settings file: re-apply once it is loaded
@@ -1984,6 +2017,18 @@ function onEvent(ev: AgentEvent) {
       const decision = await stageDialog(d);
       await call("answer", { req_id: d.req_id, response: decision });
     })();
+  } else if (k === "term_output") {
+    const inst = TERMS.get(d.term_id);
+    if (inst) inst.term.write(String(d.data ?? ""));
+  } else if (k === "term_exit") {
+    const inst = TERMS.get(d.term_id);
+    if (inst) {
+      inst.exited = true;
+      const code = d.code !== null && d.code !== undefined ? ` (${d.code})` : "";
+      inst.term.write(`\r\n\x1b[90m[process exited${code}]\x1b[0m\r\n`);
+      const lbl = inst.tab.querySelector(".lbl");
+      if (lbl) lbl.textContent = `${inst.label} (exited)`;
+    }
   }
 }
 
@@ -2052,6 +2097,166 @@ function bindTabs(barId: string, pagePrefix: string) {
 bindTabs("left-tabs", "tab-");
 bindTabs("right-tabs", "tab-");
 // mid pane: Chat / Diff views
+
+// ----------------------------------------------------------------- terminal
+let activeTermId: string | null = null;
+let termShellsLoaded = false;
+
+async function loadTermShells() {
+  const r = await call("term_shells");
+  if (!r || r.__error) return;
+  const sel = $("term-shell-select") as HTMLSelectElement;
+  const prev = sel.value;
+  sel.innerHTML = "";
+  const shells: { id: string; label: string }[] = r.shells ?? [];
+  for (const s of shells) {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.label;
+    sel.appendChild(opt);
+  }
+  if (prev && shells.some((s) => s.id === prev)) sel.value = prev;
+  termShellsLoaded = true;
+}
+
+function fitActiveTerminal() {
+  if (!activeTermId || $("term-pane").classList.contains("hidden")) return;
+  const inst = TERMS.get(activeTermId);
+  if (!inst) return;
+  try {
+    inst.fit.fit();
+  } catch { /* ignore when container has 0 dimensions */ }
+}
+
+function activateTerminal(termId: string) {
+  activeTermId = termId;
+  for (const [id, inst] of TERMS) {
+    const on = id === termId;
+    inst.el.classList.toggle("hidden", !on);
+    inst.tab.classList.toggle("active", on);
+  }
+  requestAnimationFrame(() => {
+    fitActiveTerminal();
+    TERMS.get(termId)?.term.focus();
+  });
+}
+
+async function closeTerminal(termId: string) {
+  const inst = TERMS.get(termId);
+  if (!inst) return;
+  TERMS.delete(termId);
+  inst.term.dispose();
+  inst.el.remove();
+  inst.tab.remove();
+  if (!inst.exited) void call("term_close", { term_id: termId });
+  if (activeTermId === termId) {
+    const next = TERMS.keys().next().value as string | undefined;
+    activeTermId = next ?? null;
+    if (next) activateTerminal(next);
+  }
+}
+
+async function openTerminal(shellId?: string) {
+  if (!termShellsLoaded) await loadTermShells();
+  const sel = $("term-shell-select") as HTMLSelectElement;
+  const chosen = shellId || sel.value || undefined;
+
+  const container = $("term-container");
+  const el = document.createElement("div");
+  el.className = "term-instance";
+  container.appendChild(el);
+
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: 13,
+    fontFamily: 'Consolas, "Cascadia Mono", "Fira Code", "DejaVu Sans Mono", monospace',
+    theme: xtermTheme(currentTheme()),
+    scrollback: 5000,
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  let cols = 80;
+  let rows = 24;
+  try {
+    fit.fit();
+    if (term.cols > 0) cols = term.cols;
+    if (term.rows > 0) rows = term.rows;
+  } catch { /* ignore */ }
+
+  const r = await call("term_open", { shell_id: chosen, cols, rows });
+  if (!r || r.__error) {
+    term.dispose();
+    el.remove();
+    return;
+  }
+  const termId: string = r.term_id;
+  const label: string = r.shell?.label ?? "Terminal";
+
+  const tab = document.createElement("span");
+  tab.className = "term-tab";
+  const lbl = document.createElement("span");
+  lbl.className = "lbl";
+  lbl.textContent = label;
+  const closeBtn = document.createElement("span");
+  closeBtn.className = "close";
+  closeBtn.textContent = "×";
+  closeBtn.title = "Close terminal";
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void closeTerminal(termId);
+  });
+  tab.append(lbl, closeBtn);
+  tab.addEventListener("click", () => activateTerminal(termId));
+  $("term-tabs").appendChild(tab);
+
+  const inst: TermInstance = { id: termId, label, term, fit, el, tab, exited: false };
+  TERMS.set(termId, inst);
+
+  term.onData((data) => {
+    if (!inst.exited) void call("term_input", { term_id: termId, data });
+  });
+  term.onResize((sz) => {
+    if (!inst.exited) void call("term_resize", { term_id: termId, cols: sz.cols, rows: sz.rows });
+  });
+
+  activateTerminal(termId);
+}
+
+{
+  const bar = $("input-tabs");
+  bar.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      bar.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const name = (btn as HTMLElement).dataset.inputtab!;
+      const isTerm = name === "terminal";
+      $("prompt-pane").classList.toggle("hidden", isTerm);
+      $("term-pane").classList.toggle("hidden", !isTerm);
+      $("term-controls").classList.toggle("hidden", !isTerm);
+      if (isTerm) {
+        if (!TERMS.size) {
+          void openTerminal();
+        } else {
+          requestAnimationFrame(() => {
+            fitActiveTerminal();
+            if (activeTermId) TERMS.get(activeTermId)?.term.focus();
+          });
+        }
+      } else {
+        ($("input") as HTMLTextAreaElement).focus();
+      }
+    });
+  });
+}
+
+$("term-new-btn").addEventListener("click", () => void openTerminal());
+
+const termResizeObserver = new ResizeObserver(() => {
+  fitActiveTerminal();
+});
+termResizeObserver.observe($("term-container"));
+
 {
   const bar = $("mid-tabs");
   bar.querySelectorAll(".tab").forEach((btn) => {
@@ -2595,7 +2800,7 @@ function addLocalProject(): Promise<string | null> {
       busy = true;
       addBtn.disabled = true;
       addBtn.textContent = "Checking...";
-      const dir = await validate();
+      const di7 = await validate();
       busy = false;
       addBtn.disabled = false;
       addBtn.textContent = "Add";

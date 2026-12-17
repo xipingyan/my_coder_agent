@@ -42,6 +42,7 @@ from .llm import LLMProvider, create_provider, fetch_context_info
 from .orchestrator import Plan, StageReport
 from .prompts import PromptBuilder, PromptSections
 from .session import Session
+from .terminal import TerminalManager, list_shells
 
 ProviderFactory = Optional[Callable[[], LLMProvider]]  # injectable for tests
 
@@ -185,6 +186,7 @@ class Server:
         self._busy = False
         self._counter = 0
         self._unsubscribe = None  # EventBus subscription of the current engine
+        self.terminals = TerminalManager(self._on_term_output, self._on_term_exit)
         self._methods: dict[str, Callable[..., Any]] = self._register()
 
     # ------------------------------------------------------------- plumbing
@@ -228,6 +230,12 @@ class Server:
             "file_tree": self.file_tree,
             "file_content": self.file_content,
             "turn_file_original": self.turn_file_original,
+            "term_shells": self.term_shells,
+            "term_open": self.term_open,
+            "term_input": self.term_input,
+            "term_resize": self.term_resize,
+            "term_close": self.term_close,
+            "term_list": self.term_list,
         }
 
     @property
@@ -713,6 +721,40 @@ class Server:
         self.pending.pop(req_id, None)
         return {"ok": True}
 
+    # ------------------------------------------------------------ terminals
+    def _on_term_output(self, term_id: str, data: str) -> None:
+        self.push_event("term_output", "terminal", {"term_id": term_id, "data": data})
+
+    def _on_term_exit(self, term_id: str, code: Optional[int]) -> None:
+        self.push_event("term_exit", "terminal", {"term_id": term_id, "code": code})
+
+    def term_shells(self, p: dict) -> dict:
+        return {"shells": list_shells()}
+
+    def term_open(self, p: dict) -> dict:
+        cwd = p.get("cwd") or (str(self.root) if self.root else None)
+        return self.terminals.open(
+            shell_id=p.get("shell_id"),
+            cwd=cwd,
+            cols=int(p.get("cols") or 80),
+            rows=int(p.get("rows") or 24),
+        )
+
+    def term_input(self, p: dict) -> dict:
+        self.terminals.write(str(p["term_id"]), str(p.get("data", "")))
+        return {"ok": True}
+
+    def term_resize(self, p: dict) -> dict:
+        self.terminals.resize(str(p["term_id"]), int(p["cols"]), int(p["rows"]))
+        return {"ok": True}
+
+    def term_close(self, p: dict) -> dict:
+        self.terminals.close(str(p["term_id"]))
+        return {"ok": True}
+
+    def term_list(self, p: dict) -> dict:
+        return {"terminals": self.terminals.list_active()}
+
     # ------------------------------------------------------------- lifecycle
     async def attach(self, ws) -> None:
         self.loop = asyncio.get_running_loop()
@@ -861,7 +903,10 @@ def run(argv: list[str], provider_factory: ProviderFactory = None) -> int:
             print(f"WS_URL=ws://{args.host}:{port}", flush=True)
         if args.token:
             print("TOKEN=required", flush=True)
-        await asyncio.Future()  # run forever
+        try:
+            await asyncio.Future()  # run forever
+        finally:
+            server.terminals.close_all()
 
     try:
         asyncio.run(_run())

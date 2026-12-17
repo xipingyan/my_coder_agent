@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <title>Coder Agent</title>
+  <link rel="stylesheet" href="xterm.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -72,15 +73,30 @@
       </div>
       <div class="splitter h" id="split-input" title="Drag to resize, double-click to reset"></div>
       <div id="input-zone">
-        <div id="skill-attach" class="hidden"></div>
-        <div id="img-attach" class="hidden"></div>
-        <textarea id="input" placeholder="Describe the task...  (type / to pin a skill, Enter to send, Shift+Enter for newline)"></textarea>
-        <div id="send-row">
+        <div id="input-tabs">
+          <button class="tab active" data-inputtab="prompt">Prompt</button>
+          <button class="tab" data-inputtab="terminal">Terminal</button>
           <span class="flex1"></span>
-          <button id="attach-btn" title="Insert a file's content into the prompt">📎 File</button>
-          <button id="attach-img-btn" title="Attach an image (vision input)">🖼 Image</button>
-          <button id="resend-btn" title="Re-send the last prompt (rewinds to it first)">↻ Re-send</button>
-          <button id="send-btn">Send (Enter)</button>
+          <span id="term-controls" class="hidden">
+            <span id="term-tabs"></span>
+            <select id="term-shell-select" title="Select shell"></select>
+            <button id="term-new-btn" title="New terminal">+</button>
+          </span>
+        </div>
+        <div id="prompt-pane">
+          <div id="skill-attach" class="hidden"></div>
+          <div id="img-attach" class="hidden"></div>
+          <textarea id="input" placeholder="Describe the task...  (type / to pin a skill, Enter to send, Shift+Enter for newline)"></textarea>
+          <div id="send-row">
+            <span class="flex1"></span>
+            <button id="attach-btn" title="Insert a file's content into the prompt">📎 File</button>
+            <button id="attach-img-btn" title="Attach an image (vision input)">🖼 Image</button>
+            <button id="resend-btn" title="Re-send the last prompt (rewinds to it first)">↻ Re-send</button>
+            <button id="send-btn">Send (Enter)</button>
+          </div>
+        </div>
+        <div id="term-pane" class="hidden">
+          <div id="term-container"></div>
         </div>
       </div>
     </div>
