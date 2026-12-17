@@ -35,7 +35,19 @@ if exist "release\coder-agent-%VER%-win" rmdir /s /q "release\coder-agent-%VER%-
 move "release\win-unpacked" "release\coder-agent-%VER%-win" >nul
 copy gui\build-resources\backend\coder-agent-server.exe "release\coder-agent-server-%VER%.win.exe"
 rem server launcher (no version in name): background start, idempotent, supports "stop"
-(
+call :write_server_bat > "release\coder-agent-server.bat"
+rem plain-name launcher so customers can just double-click "coder-agent"
+call :write_client_bat > "release\coder-agent.bat"
+rem systemd unit for the Linux server machine (GUI on Windows + server on Linux)
+copy /y coder-agent-server.service "release\coder-agent-server.service" >nul
+rem usage guide for the end user
+copy /y guide_release.txt "release\guide.txt" >nul
+
+echo ==^> done, artifacts in release\
+dir release
+exit /b 0
+
+:write_server_bat
 echo @echo off
 echo rem Coder Agent server launcher (Windows, background).
 echo rem Usage:
@@ -85,28 +97,21 @@ echo   exit /b 1
 echo )
 echo set TOKEN=%%3
 echo if "%%TOKEN%%"=="" if exist "%%~dp0coder-agent-server.token" (
-echo   set /p TOKEN=<"%%~dp0coder-agent-server.token"
+echo   set /p TOKEN=^<"%%~dp0coder-agent-server.token"
 echo )
 echo if "%%TOKEN%%"=="" (
 echo   for /f %%t in ('powershell -NoProfile -Command "('{0:x16}' -f (Get-Random))"') do set TOKEN=%%t
-echo   echo %%TOKEN%%>"%%~dp0coder-agent-server.token"
+echo   echo %%TOKEN%%^>"%%~dp0coder-agent-server.token"
 echo   echo generated a new token (saved to %%~dp0coder-agent-server.token)
 echo )
 echo set ARGS=--host 0.0.0.0 --port %%PORT%% --token %%TOKEN%%
 echo for /f "tokens=2 delims=:" %%p in ('wmic process call create "%%~dp0%%BIN%% %%ARGS%%" ^| findstr "ProcessId "') do (
 echo   echo %%p^>%%PIDFILE%%
-echo   echo coder-agent-server started (pid %%p^)
+echo   echo coder-agent-server started (pid %%p)
 echo )
-) > "release\coder-agent-server.bat"
-rem plain-name launcher so customers can just double-click "coder-agent"
-(
+exit /b 0
+
+:write_client_bat
 echo @echo off
 echo start "" "%%~dp0coder-agent-%VER%-win\coder-agent.exe"
-) > "release\coder-agent.bat"
-rem systemd unit for the Linux server machine (GUI on Windows + server on Linux)
-copy /y coder-agent-server.service "release\coder-agent-server.service" >nul
-rem usage guide for the end user
-copy /y guide_release.txt "release\guide.txt" >nul
-
-echo ==^> done, artifacts in release\
-dir release
+exit /b 0
