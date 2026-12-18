@@ -90,6 +90,36 @@ present it skips the download. Verify with
 `node -e "console.log(require('electron'))"` — it should print
 `.../gui/node_modules/electron/dist/electron.exe`.
 
+Proven on a fresh CN Windows machine (2026-12), the extra pitfalls:
+
+- **Node not installed**: download the zip from npmmirror and extract to
+  `%USERPROFILE%\nodejs`, then add that dir to the user PATH:
+  ```bat
+  powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://registry.npmmirror.com/-/binary/node/v22.9.0/node-v22.9.0-win-x64.zip' -OutFile \"%USERPROFILE%\node.zip\""
+  powershell -NoProfile -Command "Expand-Archive -LiteralPath \"%USERPROFILE%\node.zip\" -DestinationPath \"%USERPROFILE%\nodejs\""
+  ```
+  (flatten the inner `node-v22.9.0-win-x64` folder into `nodejs`, then append
+  `%USERPROFILE%\nodejs` to the user `Path`.)
+- **Python**: on many CN machines the default `python` is an old 3.8 — use
+  the py launcher (`py -0` to list versions): `py -3.13 -m venv .venv`.
+- **pip mirror**: `pypi.tuna.tsinghua.edu.cn` returned `from versions: none`
+  for everything on one machine; `mirrors.aliyun.com` worked. Use:
+  ```bat
+  cd backend
+  py -3.13 -m venv .venv
+  .venv\Scripts\python -m pip install --upgrade "setuptools>=68" -i https://mirrors.aliyun.com/pypi/simple/
+  .venv\Scripts\python -m pip install -i https://mirrors.aliyun.com/pypi/simple/ "openai>=1.40" "pydantic>=2.5" "websockets>=12.0"
+  .venv\Scripts\python -m pip install --no-build-isolation -e .
+  ```
+  Why not just `pip install -e .`: the venv ships setuptools ~56 (no
+  `build_editable`) and pip never upgrades it; build isolation spawns a fresh
+  pip that does not inherit `-i`; and the resolver backtracks through many
+  pydantic versions checking pydantic-core wheels. Pre-installing setuptools
+  and the runtime deps, then `--no-build-isolation`, avoids all three.
+- **Verify**: `cd backend && .venv\Scripts\python -m pytest tests -q` (18
+  passed), `cd gui && npm run build && npx tsc --noEmit`,
+  `node cdp_boot_test.cjs`. Then `start_gui.bat` from the repo root.
+
 ### Windows
 
 ```bat

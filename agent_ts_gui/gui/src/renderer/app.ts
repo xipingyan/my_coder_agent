@@ -1475,7 +1475,7 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     // picking a host from the history also fills the matching port
     (cPage.querySelector(".c-host") as HTMLInputElement).addEventListener("change", (e) => {
       const opt = (cPage.querySelector("#host-dl") as HTMLDataListElement)
-        .querySelector(`option[value="${(e.target as HTMLInputElement).value}"]`);
+        .querySelector(`option[value="${(e.target as HTMLInputElement).value}"]`) as HTMLOptionElement | null;
       if (opt?.dataset.port)
         (cPage.querySelector(".c-port") as HTMLInputElement).value = opt.dataset.port;
     });
