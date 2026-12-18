@@ -13,6 +13,34 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# ---- network detection ------------------------------------------------------
+# On CN networks the default download hosts (registry.npmjs.org, github.com,
+# pypi.org) are usually unreachable and the build HANGS on the first download
+# (electron / electron-builder binaries, npm packages, pip). Detect that and
+# switch to mirrors automatically. Manual override: FORCE_CN_MIRROR=1 ./release.sh
+USE_CN_MIRROR="${FORCE_CN_MIRROR:-}"
+if [ -z "$USE_CN_MIRROR" ]; then
+    if curl -fsS -m 5 -o /dev/null https://registry.npmjs.org 2>/dev/null \
+       && curl -fsS -m 5 -o /dev/null https://github.com 2>/dev/null; then
+        USE_CN_MIRROR=0
+    else
+        USE_CN_MIRROR=1
+    fi
+fi
+if [ "$USE_CN_MIRROR" = "1" ]; then
+    echo "==> CN network detected (or forced): using mirrors"
+    echo "    npm registry: https://registry.npmmirror.com"
+    echo "    electron / electron-builder binaries: npmmirror.com"
+    echo "    pip: aliyun mirror"
+    export npm_config_registry=https://registry.npmmirror.com
+    export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+    export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
+    PIP_MIRROR=(-i https://mirrors.aliyun.com/pypi/simple/)
+else
+    echo "==> default network: using official download sources"
+    PIP_MIRROR=()
+fi
+
 # clean old artifacts BEFORE building (the AppImage is produced into release/
 # by electron-builder; cleaning afterwards would delete it and leave the
 # "coder-agent" symlink dangling)
@@ -24,7 +52,8 @@ echo "==> building backend standalone executable"
 # missing from a freshly created venv.
 if ! backend/.venv/bin/python -m PyInstaller --version >/dev/null 2>&1; then
     echo "PyInstaller not found in backend/.venv, installing..."
-    backend/.venv/bin/python -m pip install pyinstaller
+    # ${PIP_MIRROR[@]+...} keeps set -u happy on bash < 4.4 with an empty array
+    backend/.venv/bin/python -m pip install ${PIP_MIRROR[@]+"${PIP_MIRROR[@]}"} pyinstaller
 fi
 backend/.venv/bin/python backend/build_standalone.py gui/build-resources/backend
 ls -l gui/build-resources/backend
