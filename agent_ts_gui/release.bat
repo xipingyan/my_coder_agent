@@ -10,13 +10,77 @@ rem not held by the client"). Alternatively enable Windows Developer Mode.
 setlocal
 cd /d "%~dp0"
 
+rem node/npm may not be on PATH in every shell; add the known install dir
+where npm.exe >nul 2^>^&1
+if errorlevel 1 set "PATH=C:\Users\emily\nodejs;%PATH%"
+
+rem ---- network detection -----------------------------------------------------
+rem On CN networks the default download hosts (registry.npmjs.org, github.com,
+rem pypi.org) are usually unreachable and the build HANGS on the first download
+rem (electron / electron-builder binaries, npm packages, pip). Detect that and
+rem switch to mirrors automatically. Manual override: set FORCE_CN_MIRROR=1
+rem NOTE: no multi-line if (...) blocks here - cmd mis-parses them ("此时不应有 :").
+rem Label/goto style, per the windows-linux-scripts skill.
+if defined FORCE_CN_MIRROR goto :cn_forced
+set "USE_CN_MIRROR=0"
+curl -fsS -m 5 -o nul https://registry.npmjs.org
+if errorlevel 1 set "USE_CN_MIRROR=1"
+curl -fsS -m 5 -o nul https://github.com
+if errorlevel 1 set "USE_CN_MIRROR=1"
+goto :mirror_done
+:cn_forced
+set "USE_CN_MIRROR=%FORCE_CN_MIRROR%"
+:mirror_done
+if "%USE_CN_MIRROR%"=="1" goto :use_mirror
+echo ==^> default network: using official download sources
+set "PIP_MIRROR="
+goto :mirror_set
+:use_mirror
+echo ==^> CN network detected (or forced): using mirrors
+echo     npm registry: https://registry.npmmirror.com
+echo     electron / electron-builder binaries: npmmirror.com
+echo     pip: aliyun mirror
+set "npm_config_registry=https://registry.npmmirror.com"
+set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
+set "ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/"
+set "PIP_MIRROR=-i https://mirrors.aliyun.com/pypi/simple/"
+:mirror_set
+
+rem electron-builder unpacks winCodeSign with 7-Zip, which creates symbolic
+rem links - that needs an elevated prompt or Windows Developer Mode. Fail fast
+rem (before the ~111 MB electron download) with a clear message if we lack it.
+del "%TEMP%\cb-symlink-ok" 2>nul
+powershell -NoProfile -Command "try { $l = New-Item -ItemType SymbolicLink -Path $env:TEMP\cb-symlink-test -Target C:\; Remove-Item $l.FullName -Force; Set-Content -Path $env:TEMP\cb-symlink-ok -Value 1 } catch {}" 2>nul
+if exist "%TEMP%\cb-symlink-ok" goto :admin_ok
+net session >nul 2>nul
+if errorlevel 1 goto :need_admin
+rem clear the winCodeSign cache: a half-extracted dir from a previous failed
+rem run (symlink error) makes electron-builder retry forever
+if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" rmdir /s /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign"
+goto :admin_ok
+:need_admin
+echo [release] this prompt is NOT elevated - electron-builder cannot unpack
+echo [release] winCodeSign (it needs symbolic-link rights).
+echo [release] re-launching release.bat elevated (a UAC prompt will appear)...
+powershell -NoProfile -Command "Start-Process -FilePath '%~dp0release.bat' -Verb RunAs"
+if not errorlevel 1 goto :elev_ok
+echo [release] auto-elevation failed. Re-run release.bat from an ADMIN cmd prompt
+echo [release] or enable Windows Developer Mode (Settings - Privacy - For developers)
+exit /b 1
+:elev_ok
+echo [release] the elevated window is now running the release - keep it open.
+pause
+exit /b 0
+:admin_ok
+
 echo ==^> building backend standalone executable
 rem PyInstaller is a build-time tool, not a runtime dependency, so it may be
 rem missing from a freshly created venv - install it automatically (as release.sh does).
 backend\.venv\Scripts\python -m PyInstaller --version >nul 2^>^&1
 if errorlevel 1 (
   echo PyInstaller not found in backend\.venv, installing...
-  backend\.venv\Scripts\python -m pip install pyinstaller
+  rem PIP_MIRROR is empty on non-CN networks, aliyun mirror on CN
+  backend\.venv\Scripts\python -m pip install %PIP_MIRROR% pyinstaller
   if errorlevel 1 exit /b 1
 )
 backend\.venv\Scripts\python backend\build_standalone.py gui\build-resources\backend

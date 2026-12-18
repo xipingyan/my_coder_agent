@@ -55,7 +55,17 @@ release/                  # all artifacts (gitignored)
   winCodeSign tooling with 7-Zip, which creates symbolic links; a normal
   user fails with "Cannot create symbolic link : A required privilege is not
   held by the client". Run cmd as administrator (or enable Windows Developer
-  Mode).
+  Mode). The script now fails fast (symlink probe via powershell + `net
+  session`) BEFORE the ~111 MB electron download, and clears the
+  `winCodeSign` cache (a half-extracted dir from a failed run makes
+  electron-builder retry forever).
+- **CN network detection** (both scripts): curl-probe registry.npmjs.org +
+  github.com (5 s timeout); on failure export npmmirror npm registry +
+  ELECTRON_MIRROR + ELECTRON_BUILDER_BINARIES_MIRROR and use the aliyun pip
+  mirror. Override with `FORCE_CN_MIRROR=1` / `=0`.
+- **cmd .bat: never use multi-line `if (...)` blocks** for anything with
+  special chars - cmd mis-parses them ("此时不应有 :", "Bad hostname").
+  Use label/goto style. Also no `^>` escapes inside paren blocks.
 - **Version comes from one place**: `gui/package.json` version. Bump it and
   every artifact name follows. `artifactName: "${name}-${version}.${ext}"`
   in the electron-builder config is what produces `coder-agent-<ver>.AppImage`.
