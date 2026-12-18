@@ -55,8 +55,24 @@ const app = spawnApp({});
   }
   await wait(800);
 
-  // Click Terminal tab
-  await get("document.querySelector('#input-tabs .tab[data-inputtab=\"terminal\"]').click()");
+  // The prominent toolbar shortcut must actually be visible and clickable.
+  const shortcutVisible = await get(`(() => {
+    const el = document.getElementById('terminal-btn'), r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+  })()`);
+  if (!shortcutVisible) throw new Error("terminal shortcut is not visible");
+
+  // A backend failure must be visible and retryable rather than a blank pane.
+  await get(`window.__sendHook = (method) => { if (method === 'term_shells') throw new Error('test terminal failure'); }`);
+  await get("document.getElementById('terminal-btn').click()");
+  let errorShown = false;
+  for (let i = 0; i < 50; i++) {
+    errorShown = await get("!document.getElementById('term-retry-btn').classList.contains('hidden') && document.getElementById('term-status').textContent.includes('test terminal failure')");
+    if (errorShown) break;
+    await wait(100);
+  }
+  if (!errorShown) throw new Error("terminal error and retry are not visible");
+  await get("delete window.__sendHook; document.getElementById('term-retry-btn').click()");
 
   // Wait for shells & first terminal tab to appear
   let shells = [];
@@ -73,14 +89,27 @@ const app = spawnApp({});
   const xtermRendered = await get("!!document.querySelector('#term-container .xterm-screen')");
   if (!termVisible || !xtermRendered) throw new Error(`termVisible=${termVisible} xtermRendered=${xtermRendered}`);
 
-  // Send a command via xterm textarea / CDP Input.insertText + Enter
+  // Send a command and verify actual shell output, not merely xterm markup.
   await get("document.querySelector('#term-container textarea.xterm-helper-textarea').focus()");
   await new Promise((res) => {
     const mid = ++id;
     const handler = (buf) => { const m = JSON.parse(buf); if (m.id === mid) { ws.off("message", handler); res(m); } };
     ws.on("message", handler);
-    ws.send(JSON.stringify({ id: mid, method: "Input.insertText", params: { text: "echo CDP_TERM_OK\r" }, sessionId }));
+    ws.send(JSON.stringify({ id: mid, method: "Input.insertText", params: { text: "echo CDP_TERM_OK" }, sessionId }));
   });
+  await new Promise((res) => {
+    const mid = ++id;
+    const handler = (buf) => { const m = JSON.parse(buf); if (m.id === mid) { ws.off("message", handler); res(m); } };
+    ws.on("message", handler);
+    ws.send(JSON.stringify({ id: mid, method: "Input.dispatchKeyEvent", params: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }, sessionId }));
+  });
+  let outputSeen = false;
+  for (let i = 0; i < 75; i++) {
+    outputSeen = await get(`(document.querySelector('#term-container .xterm-rows')?.textContent?.match(/CDP_TERM_OK/g) || []).length >= 2`);
+    if (outputSeen) break;
+    await wait(200);
+  }
+  if (!outputSeen) throw new Error("shell command output not received");
 
   // Switch back to Prompt tab and verify prompt-pane is visible
   await get("document.querySelector('#input-tabs .tab[data-inputtab=\"prompt\"]').click()");

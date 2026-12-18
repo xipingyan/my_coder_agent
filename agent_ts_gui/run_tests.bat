@@ -35,7 +35,7 @@ if errorlevel 1 set FAILED=%FAILED% backend
 exit /b 0
 
 :run_gui_all
-for %%t in (boot theme split proj proj_switch ctxmenu files local_add localpick restart_close debug) do call :run_gui %%t
+for %%t in (boot theme split terminal proj proj_switch ctxmenu files local_add localpick restart_close debug) do call :run_gui %%t
 exit /b 0
 
 :run_gui

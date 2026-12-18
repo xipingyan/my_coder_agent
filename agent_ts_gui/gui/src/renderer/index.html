@@ -27,6 +27,7 @@
     </label>
     <span class="sep"></span>
     <button id="stop-btn" disabled>Stop</button>
+    <button id="terminal-btn" title="Open the integrated terminal">Terminal</button>
     <button id="sp-btn" title="Show the system prompt that will be sent for the selected task type">System prompt</button>
     <button id="settings-btn">Settings</button>
   </div>
@@ -96,6 +97,7 @@
           </div>
         </div>
         <div id="term-pane" class="hidden">
+          <div id="term-status" class="hidden" role="status"><span id="term-status-text"></span> <button id="term-retry-btn" class="hidden">Retry</button></div>
           <div id="term-container"></div>
         </div>
       </div>

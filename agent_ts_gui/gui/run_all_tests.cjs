@@ -26,6 +26,7 @@ const SUITES = {
   local_add: "cdp_local_add_test.cjs",
   ctxmenu: "cdp_ctxmenu_test.cjs",
   split: "cdp_split_test.cjs",
+  terminal: "cdp_terminal_test.cjs",
   files: "cdp_files_test.cjs",
   theme: "cdp_theme_test.cjs",
   guisettings: "cdp_gui_settings_test.cjs",

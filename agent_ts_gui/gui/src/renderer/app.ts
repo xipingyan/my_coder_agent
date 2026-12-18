@@ -2101,10 +2101,19 @@ bindTabs("right-tabs", "tab-");
 // ----------------------------------------------------------------- terminal
 let activeTermId: string | null = null;
 let termShellsLoaded = false;
+let openingTerminal = false;
+
+function setTerminalStatus(message: string, error = false) {
+  const status = $("term-status");
+  $("term-status-text").textContent = message;
+  status.classList.toggle("hidden", !message);
+  status.classList.toggle("error", error);
+  $("term-retry-btn").classList.toggle("hidden", !error);
+}
 
 async function loadTermShells() {
-  const r = await call("term_shells");
-  if (!r || r.__error) return;
+  const r = await call("term_shells", {}, { waitReady: true });
+  if (!r || r.__error) throw new Error(String(r?.__error ?? "No response from server"));
   const sel = $("term-shell-select") as HTMLSelectElement;
   const prev = sel.value;
   sel.innerHTML = "";
@@ -2157,6 +2166,19 @@ async function closeTerminal(termId: string) {
 }
 
 async function openTerminal(shellId?: string) {
+  if (openingTerminal) return;
+  openingTerminal = true;
+  setTerminalStatus("Starting terminal…");
+  try {
+    await createTerminal(shellId);
+  } catch (e: any) {
+    setTerminalStatus(`Unable to open terminal: ${e?.message ?? e}`, true);
+  } finally {
+    openingTerminal = false;
+  }
+}
+
+async function createTerminal(shellId?: string) {
   if (!termShellsLoaded) await loadTermShells();
   const sel = $("term-shell-select") as HTMLSelectElement;
   const chosen = shellId || sel.value || undefined;
@@ -2188,7 +2210,7 @@ async function openTerminal(shellId?: string) {
   if (!r || r.__error) {
     term.dispose();
     el.remove();
-    return;
+    throw new Error(String(r?.__error ?? "No response from server"));
   }
   const termId: string = r.term_id;
   const label: string = r.shell?.label ?? "Terminal";
@@ -2212,6 +2234,7 @@ async function openTerminal(shellId?: string) {
 
   const inst: TermInstance = { id: termId, label, term, fit, el, tab, exited: false };
   TERMS.set(termId, inst);
+  setTerminalStatus("");
 
   term.onData((data) => {
     if (!inst.exited) void call("term_input", { term_id: termId, data });
@@ -2251,6 +2274,10 @@ async function openTerminal(shellId?: string) {
 }
 
 $("term-new-btn").addEventListener("click", () => void openTerminal());
+$("term-retry-btn").addEventListener("click", () => void openTerminal());
+$("terminal-btn").addEventListener("click", () => {
+  (document.querySelector('#input-tabs .tab[data-inputtab="terminal"]') as HTMLButtonElement).click();
+});
 
 const termResizeObserver = new ResizeObserver(() => {
   fitActiveTerminal();
