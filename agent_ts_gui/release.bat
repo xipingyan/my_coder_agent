@@ -10,13 +10,18 @@ rem not held by the client"). Alternatively enable Windows Developer Mode.
 setlocal
 cd /d "%~dp0"
 
+rem node/npm may not be on PATH in every shell; add the known install dir
+where npm.exe >nul 2^>^&1
+if errorlevel 1 set "PATH=C:\Users\emily\nodejs;%PATH%"
+
 echo ==^> building backend standalone executable
 rem PyInstaller is a build-time tool, not a runtime dependency, so it may be
 rem missing from a freshly created venv - install it automatically (as release.sh does).
 backend\.venv\Scripts\python -m PyInstaller --version >nul 2^>^&1
 if errorlevel 1 (
   echo PyInstaller not found in backend\.venv, installing...
-  backend\.venv\Scripts\python -m pip install pyinstaller
+  rem use the aliyun mirror: default PyPI times out on this network
+  backend\.venv\Scripts\python -m pip install -i https://mirrors.aliyun.com/pypi/simple/ pyinstaller
   if errorlevel 1 exit /b 1
 )
 backend\.venv\Scripts\python backend\build_standalone.py gui\build-resources\backend
