@@ -15,9 +15,10 @@ Linux（./release.sh 生成）:
   coder-agent-server.token          启动脚本生成的连接 token（远程部署时出现）
   guide.txt                         本说明
 
-Windows（Windows 上 release.bat 生成）:
+Windows（Windows 上 release.ps1 生成）:
   coder-agent-<ver>.exe            NSIS 安装包
-  coder-agent-<ver>-win\           免安装版（直接运行里面的 coder-agent.exe）
+  coder-agent.bat                  GUI 启动脚本
+  coder-agent-<ver>-win\           免安装版（直接运行里面的 Coder Agent.exe）
   coder-agent-server-<ver>.win.exe 独立 server（仅远程部署需要）
   coder-agent-server.bat            server 后台启动脚本（同上）
 
@@ -29,7 +30,7 @@ Windows（Windows 上 release.bat 生成）:
             报 FUSE 错误: sudo apt-get install libfuse2
             或用解包版: cd coder-agent-<ver>-linux && ./coder-agent --no-sandbox
    Windows: 运行 coder-agent-<ver>.exe 安装，或免安装运行
-            coder-agent-<ver>-win\coder-agent.exe
+            coder-agent.bat 或 coder-agent-<ver>-win\Coder Agent.exe
 2. 首次启动等几秒（后端启动中）。
 3. 工具栏选择项目目录。
 4. 设置 -> Model: 配置 provider / 模型 / API Key（或 Ollama 等本机地址）。

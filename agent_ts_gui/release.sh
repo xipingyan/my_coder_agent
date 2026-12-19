@@ -4,7 +4,7 @@
 # Usage:
 #   ./release.sh   # -> release/coder-agent-<ver>.AppImage
 #
-# Windows: use release.bat (on Windows; PyInstaller cannot cross-compile).
+# Windows: use release.ps1 (on Windows; PyInstaller cannot cross-compile).
 #
 # Requirements:
 #   - Node 20+ (npm) and Python 3.11+ with a venv in backend/.venv

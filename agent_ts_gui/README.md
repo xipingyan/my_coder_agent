@@ -21,7 +21,7 @@ agent_ts_gui/
     src/renderer/     #   the UI (HTML/CSS/JS, styled to match the old PySide6 look)
   start_gui.sh
   release.sh            # Linux AppImage build (PyInstaller backend + electron-builder)
-  release.bat           # Windows NSIS build (run on Windows)
+  release.ps1           # Windows NSIS build (run on Windows)
 ```
 
 ## Development setup (from scratch)
@@ -36,89 +36,12 @@ backend: in development it spawns `backend/.venv`'s python (see
 # 1. backend (Python venv)
 cd backend && python3 -m venv .venv && .venv/bin/pip install -e .
 # 2. gui (Node 20+, e.g. via nvm)
-cd ../gui && npm install          # normal networks
-cd ../gui && bash install_cn.sh   # China / restricted networks (recommended there)
+cd ../gui && npm install
 
 # run
 cd .. && ./start_gui.sh                       # last-used project / ask
 ./start_gui.sh --root /path/to/proj           # explicit project
 ```
-
-### China / restricted network (Linux)
-
-`npm install` often dies in `electron`'s `postinstall`, not on the npm packages
-themselves: that script downloads the electron binary from GitHub, which times
-out (`ETIMEDOUT`/`ECONNRESET`) on restricted networks.
-
-Use the checked-in script instead — it sets the npmmirror registry, installs
-with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` (so postinstall cannot hang), then
-downloads the electron binary from `cdn.npmmirror.com` and runs the build:
-
-```bash
-cd gui && bash install_cn.sh
-```
-
-It is idempotent: if the electron binary is already present it skips the
-download. Verify with `node -e "console.log(require('electron'))"` — it should
-print `.../gui/node_modules/electron/dist/electron`.
-
-Notes if you do it by hand:
-
-- Do not put `electron_mirror` in `.npmrc`. npm 11 warns
-  `Unknown project config "electron_mirror"` and that value overrides the
-  working mirror, so the install still hits the dead host. The scripts set
-  only the registry in `.npmrc` (gitignored); the electron binary comes from
-  the explicit `cdn.npmmirror.com` download step instead.
-- `path.txt` must be exactly `electron` with no trailing newline. Windows uses
-  `electron-v<version>-win32-x64.zip` and `electron.exe`; macOS writes
-  `Electron.app/Contents/MacOS/Electron`.
-
-### China / restricted network (Windows)
-
-Same problem as on Linux: `npm install` dies in `electron`'s `postinstall`
-(GitHub download times out). Use the checked-in script — it sets the npmmirror
-registry, installs with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, then downloads the
-electron binary from `cdn.npmmirror.com` via PowerShell and runs the build:
-
-```bat
-cd gui
-install_cn.bat
-```
-
-It is idempotent: if `node_modules\electron\dist\electron.exe` is already
-present it skips the download. Verify with
-`node -e "console.log(require('electron'))"` — it should print
-`.../gui/node_modules/electron/dist/electron.exe`.
-
-Proven on a fresh CN Windows machine (2026-12), the extra pitfalls:
-
-- **Node not installed**: download the zip from npmmirror and extract to
-  `%USERPROFILE%\nodejs`, then add that dir to the user PATH:
-  ```bat
-  powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://registry.npmmirror.com/-/binary/node/v22.9.0/node-v22.9.0-win-x64.zip' -OutFile \"%USERPROFILE%\node.zip\""
-  powershell -NoProfile -Command "Expand-Archive -LiteralPath \"%USERPROFILE%\node.zip\" -DestinationPath \"%USERPROFILE%\nodejs\""
-  ```
-  (flatten the inner `node-v22.9.0-win-x64` folder into `nodejs`, then append
-  `%USERPROFILE%\nodejs` to the user `Path`.)
-- **Python**: on many CN machines the default `python` is an old 3.8 — use
-  the py launcher (`py -0` to list versions): `py -3.13 -m venv .venv`.
-- **pip mirror**: `pypi.tuna.tsinghua.edu.cn` returned `from versions: none`
-  for everything on one machine; `mirrors.aliyun.com` worked. Use:
-  ```bat
-  cd backend
-  py -3.13 -m venv .venv
-  .venv\Scripts\python -m pip install --upgrade "setuptools>=68" -i https://mirrors.aliyun.com/pypi/simple/
-  .venv\Scripts\python -m pip install -i https://mirrors.aliyun.com/pypi/simple/ "openai>=1.40" "pydantic>=2.5" "websockets>=12.0"
-  .venv\Scripts\python -m pip install --no-build-isolation -e .
-  ```
-  Why not just `pip install -e .`: the venv ships setuptools ~56 (no
-  `build_editable`) and pip never upgrades it; build isolation spawns a fresh
-  pip that does not inherit `-i`; and the resolver backtracks through many
-  pydantic versions checking pydantic-core wheels. Pre-installing setuptools
-  and the runtime deps, then `--no-build-isolation`, avoids all three.
-- **Verify**: `cd backend && .venv\Scripts\python -m pytest tests -q` (18
-  passed), `cd gui && npm run build && npx tsc --noEmit`,
-  `node cdp_boot_test.cjs`. Then `start_gui.bat` from the repo root.
 
 ### Windows
 
@@ -129,13 +52,44 @@ python -m venv .venv
 .venv\Scripts\pip install -e .
 :: 2. gui (Node 20+ on PATH)
 cd ..\gui
-npm install              :: normal networks
-install_cn.bat           :: China / restricted networks (recommended there)
+npm install
 
 :: run (from the repo root)
 start_gui.bat
 start_gui.bat --root C:\path\to\project
 ```
+
+### Setup on PRC / restricted networks
+
+From `agent_ts_gui`, with Python 3.11+ and Node 20+ already installed:
+
+**Linux:**
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -i https://mirrors.aliyun.com/pypi/simple/ -e .
+cd ../gui
+bash install_cn.sh
+cd ..
+./start_gui.sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+cd backend
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -i https://mirrors.aliyun.com/pypi/simple/ -e .
+cd ..\gui
+.\install_cn.bat
+cd ..
+.\start_gui.bat
+```
+
+The GUI mirror install scripts remove `gui/node_modules` and
+`gui/package-lock.json` before installing. The Linux script targets x64;
+the Windows script downloads x64 Electron.
 
 Notes:
 
@@ -191,30 +145,27 @@ locates and spawns it automatically (see `gui/src/main/index.ts:backendInfo`).
 
 ### Building the packages
 
+First complete the development setup above. Build on the target OS from the
+`agent_ts_gui` directory (PyInstaller cannot cross-compile):
+
 ```bash
-# one-time: backend venv (PyInstaller is auto-installed by the release
-# scripts if missing, since it is a build-time tool, not a runtime dep)
-cd backend && python3 -m venv .venv && .venv/bin/pip install -e .
-
-# Linux (build on Linux x86_64)
-./release.sh           # -> release/coder-agent-<ver>.AppImage
-
-# Windows (build on Windows; PyInstaller and NSIS cannot cross-compile)
-release.bat            # -> release/coder-agent-<ver>.exe
+./release.sh
 ```
 
-`release.sh` takes no arguments — it always builds the Linux AppImage.
-The Windows installer is only built by `release.bat`, which must be run on
-Windows (PyInstaller cannot cross-compile the backend).
+On Windows, in PowerShell:
 
-**Windows: run `release.bat` from an ELEVATED (administrator) prompt.**
-electron-builder unpacks its winCodeSign tooling with 7-Zip, which creates
-symbolic links (e.g. `darwin/10.12/lib/libcrypto.dylib`); a normal user
-lacks that privilege and the build dies with
-`Cannot create symbolic link : A required privilege is not held by the
-client`. Fix: right-click cmd → "Run as administrator", then `release.bat`
-(alternatively enable Windows Developer Mode, which grants normal users
-symlink creation).
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release.ps1
+```
+
+The Windows script uses cached build tools when available and requests
+administrator access only if they are missing and symbolic links are not
+permitted. Approve the Windows UAC prompt if shown; it cannot be automatically
+accepted. Windows Developer Mode can allow symbolic links without elevation.
+Output is
+saved to `release-build.log`; packages are placed in `release/`, which is
+ignored by Git. To override automatic mirror detection, pass `-Mirror 1`
+(mirrors) or `-Mirror 0` (configured sources).
 
 What the script does:
 

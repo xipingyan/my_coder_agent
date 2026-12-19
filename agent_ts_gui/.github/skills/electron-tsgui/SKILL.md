@@ -87,7 +87,7 @@ Use when you cannot click the UI yourself. Recipe (see `gui/cdp_boot_test.cjs`):
   (`_standalone_entry.py` that imports `coder_agent.server.run`) because a module with
   relative imports cannot be the entry script. `--add-data` for prompts/defaults/skills.
 - **No cross-compiling**: PyInstaller cannot build a Windows exe on Linux.
-  `release.sh` = Linux AppImage only; Windows builds run `release.bat` on a Windows machine.
+  `release.sh` = Linux AppImage only; Windows builds run `release.ps1` on a Windows machine.
 - Verify the standalone backend alone first (it must print `WS_URL`), then
   `electron-builder --linux AppImage`, then boot the packaged app.
 

@@ -1,6 +1,6 @@
 ---
 name: app-release
-description: Use when building or modifying the release pipeline for the agent_ts_gui desktop app (release.sh / release.bat, PyInstaller backend, electron-builder AppImage/NSIS, versioned artifacts, plain-name launchers, remote-server artifact). Proven recipe and pitfalls from the agent_ts_gui project.
+description: Use when building or modifying the release pipeline for the agent_ts_gui desktop app (release.sh / release.ps1, PyInstaller backend, electron-builder AppImage/NSIS, versioned artifacts, plain-name launchers, remote-server artifact). Proven recipe and pitfalls from the agent_ts_gui project.
 triggers: release|AppImage|NSIS|PyInstaller|electron-builder|artifact|standalone|launcher
 ---
 # Releasing agent_ts_gui (Electron GUI + Python backend)
@@ -11,7 +11,7 @@ Proven recipe from `agent_ts_gui`. Everything here was actually hit.
 
 ```
 release.sh            # Linux only: AppImage + server artifact (bash)
-release.bat           # Windows only: NSIS + server artifact (run on Windows)
+release.ps1           # Windows only: NSIS + server artifact (run on Windows)
 backend/build_standalone.py   # PyInstaller one-file build of the backend
 backend/_standalone_entry.py  # dedicated entry (server.py uses relative imports,
                               #   so it CANNOT be the PyInstaller entry script)
@@ -33,7 +33,7 @@ release/                  # all artifacts (gitignored)
    - `coder-agent-<ver>-linux` / `-win` (renamed unpacked dir)
    - `coder-agent-server-<ver>.linux` / `.win.exe` (standalone server binary)
    - `coder-agent-server.sh` / `.bat` (versionless background server launcher:
-     `start [port] [token]` = nohup/wmic background + pid file, `stop` = kill
+    `start [port] [token]` = background process + pid file, `stop` = kill
      by pid; log/pid live next to the script. One server per machine: a
      second `start` exits 1 with an error (so .bashrc auto-start only warns))
    - `guide.txt`
@@ -44,28 +44,20 @@ release/                  # all artifacts (gitignored)
      cannot have a SUID-configured chrome-sandbox. `rm -f` the old symlink
      before `cat >` (writing through a symlink would clobber the AppImage).
    - Windows: no symlinks -> generate `release\coder-agent.bat` containing
-     `start "" "%~dp0coder-agent-<ver>-win\coder-agent.exe"`
+    `start "" "%~dp0coder-agent-<ver>-win\Coder Agent.exe"`
 
 ## 3. Rules & pitfalls
 
 - **No cross-compiling**: PyInstaller cannot build a Windows exe on Linux.
-  `release.sh` = Linux artifacts only; Windows is always `release.bat` on a
+  `release.sh` = Linux artifacts only; Windows is always `release.ps1` on a
   Windows machine. Never add a `windows` branch to release.sh.
-- **release.bat needs an ELEVATED prompt**: electron-builder unpacks its
-  winCodeSign tooling with 7-Zip, which creates symbolic links; a normal
-  user fails with "Cannot create symbolic link : A required privilege is not
-  held by the client". Run cmd as administrator (or enable Windows Developer
-  Mode). The script now fails fast (symlink probe via powershell + `net
-  session`) BEFORE the ~111 MB electron download, and clears the
-  `winCodeSign` cache (a half-extracted dir from a failed run makes
-  electron-builder retry forever).
+- **Windows symlink rights**: `release.ps1` probes the privilege and requests
+  UAC elevation when needed. It waits for the build and writes
+  `release-build.log`; Developer Mode can avoid elevation.
 - **CN network detection** (both scripts): curl-probe registry.npmjs.org +
   github.com (5 s timeout); on failure export npmmirror npm registry +
   ELECTRON_MIRROR + ELECTRON_BUILDER_BINARIES_MIRROR and use the aliyun pip
   mirror. Override with `FORCE_CN_MIRROR=1` / `=0`.
-- **cmd .bat: never use multi-line `if (...)` blocks** for anything with
-  special chars - cmd mis-parses them ("此时不应有 :", "Bad hostname").
-  Use label/goto style. Also no `^>` escapes inside paren blocks.
 - **Version comes from one place**: `gui/package.json` version. Bump it and
   every artifact name follows. `artifactName: "${name}-${version}.${ext}"`
   in the electron-builder config is what produces `coder-agent-<ver>.AppImage`.
