@@ -29,4 +29,6 @@ contextBridge.exposeInMainWorld("api", {
   winIsMaximized: (): Promise<boolean> => ipcRenderer.invoke("win-is-maximized"),
   winClose: (): Promise<void> => ipcRenderer.invoke("win-close"),
   openExternal: async (url: string): Promise<void> => shell.openExternal(url),
+  clipboardWrite: (text: string): Promise<void> => ipcRenderer.invoke("clipboard-write", text),
+  clipboardRead: (): Promise<string> => ipcRenderer.invoke("clipboard-read"),
 });

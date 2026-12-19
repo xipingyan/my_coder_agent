@@ -1,0 +1,57 @@
+@echo off
+rem Coder Agent server launcher: start [port] [token] or stop.
+setlocal EnableDelayedExpansion
+cd /d "%~dp0"
+set "BIN=__SERVER_BIN__"
+set "PIDFILE=coder-agent-server.pid"
+if "%1"=="" goto start
+if /i "%1"=="stop" goto stop
+if /i "%1"=="start" goto start
+echo Usage: coder-agent-server.bat [start [port] [token] ^| stop]
+exit /b 1
+:stop
+if exist "%PIDFILE%" (
+  set /p PID=<"%PIDFILE%"
+  tasklist /FO CSV /NH /FI "PID eq !PID!" 2>nul | findstr /I /C:"%BIN%" >nul
+  if not errorlevel 1 (
+    taskkill /F /T /PID !PID! >nul
+    del "%PIDFILE%"
+    echo coder-agent-server stopped
+    exit /b 0
+  )
+)
+del "%PIDFILE%" 2>nul
+echo coder-agent-server not running
+exit /b 0
+:start
+if exist "%PIDFILE%" (
+  set /p PID=<"%PIDFILE%"
+  tasklist /FO CSV /NH /FI "PID eq !PID!" 2>nul | findstr /I /C:"%BIN%" >nul
+  if not errorlevel 1 (
+    echo coder-agent-server already running, pid !PID!. 1>&2
+    exit /b 1
+  )
+)
+set "PORT=%2"
+if "%PORT%"=="" set "PORT=8931"
+powershell -NoProfile -Command "if (Test-NetConnection -ComputerName 127.0.0.1 -Port %PORT% -InformationLevel Quiet) { exit 1 }" >nul
+if errorlevel 1 (
+  echo Port %PORT% is already in use. 1>&2
+  exit /b 1
+)
+set "TOKEN=%3"
+if not defined TOKEN if exist "%~dp0coder-agent-server.token" set /p TOKEN=<"%~dp0coder-agent-server.token"
+if not defined TOKEN (
+  for /f %%t in ('powershell -NoProfile -Command "'{0:x16}' -f (Get-Random)"') do set "TOKEN=%%t"
+  echo !TOKEN!>"%~dp0coder-agent-server.token"
+  echo Generated token in %~dp0coder-agent-server.token
+)
+set "PID="
+for /f %%p in ('powershell -NoProfile -Command "$p = Start-Process -FilePath $env:BIN -ArgumentList @('--host','0.0.0.0','--port',$env:PORT,'--token',$env:TOKEN) -PassThru -WindowStyle Hidden; $p.Id"') do set "PID=%%p"
+if not defined PID (
+  echo Failed to start coder-agent-server. 1>&2
+  exit /b 1
+)
+echo %PID%>"%PIDFILE%"
+echo coder-agent-server started (pid %PID%)
+exit /b 0

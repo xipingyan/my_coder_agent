@@ -2148,6 +2148,7 @@ function activateTerminal(termId: string) {
     fitActiveTerminal();
     TERMS.get(termId)?.term.focus();
   });
+  updateTermCopyBtn();
 }
 
 async function closeTerminal(termId: string) {
@@ -2243,8 +2244,121 @@ async function createTerminal(shellId?: string) {
     if (!inst.exited) void call("term_resize", { term_id: termId, cols: sz.cols, rows: sz.rows });
   });
 
+  // ------------------------------------------------- selection & clipboard
+  // xterm renders its own text layer, so the browser cannot copy from it.
+  // Expose the selection through: a Copy button in the tab bar, a
+  // right-click context menu (Copy / Paste / Select All), and the standard
+  // Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Insert / Shift+Insert shortcuts.
+  const selHandler = () => updateTermCopyBtn();
+  term.onSelectionChange(selHandler);
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown") return true;
+    if (e.ctrlKey && !e.altKey && !e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === "c" && e.shiftKey && term.hasSelection()) {
+        void copyTermSelection(); e.preventDefault(); return false;
+      }
+      if (k === "insert" && e.shiftKey && term.hasSelection()) {
+        void copyTermSelection(); e.preventDefault(); return false;
+      }
+    }
+    return true;
+  });
+  // xterm's hidden textarea receives the browser paste; when the web clipboard
+  // API is blocked (no user-gesture/focus) its data is empty - fall back to
+  // the native clipboard via the preload bridge.
+  const helper = el.querySelector("textarea.xterm-helper-textarea") as HTMLTextAreaElement | null;
+  helper?.addEventListener("paste", (e) => {
+    const data = e.clipboardData?.getData("text/plain") ?? "";
+    if (data) return; // xterm handles it through the textarea
+    e.preventDefault();
+    void (async () => {
+      let text = "";
+      try { text = await window.api.clipboardRead(); } catch { /* ignore */ }
+      if (text) void call("term_input", { term_id: termId, data: text });
+    })();
+  });
+  el.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    showTermCtxMenu(e.clientX, e.clientY);
+  });
+
   activateTerminal(termId);
+  // CDP-test hook: expose the live xterm instance (see window.__pickDirectory)
+  (window as any).__activeTerm = () => activeTerm()?.term ?? null;
 }
+
+function activeTerm(): TermInstance | null {
+  return activeTermId ? TERMS.get(activeTermId) ?? null : null;
+}
+
+function updateTermCopyBtn() {
+  const btn = $("term-copy-btn") as HTMLButtonElement;
+  const t = activeTerm();
+  btn.disabled = !t || !t.term.hasSelection();
+}
+
+async function copyTermSelection(): Promise<void> {
+  const t = activeTerm();
+  if (!t || !t.term.hasSelection()) return;
+  const text = t.term.getSelection();
+  try {
+    // native clipboard via the preload bridge: works even when the window
+    // is not focused (the web navigator.clipboard API requires a user gesture
+    // and can be blocked)
+    await window.api.clipboardWrite(text);
+  } catch {
+    try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+  }
+  const btn = $("term-copy-btn") as HTMLButtonElement;
+  btn.textContent = "Copied";
+  setTimeout(() => { btn.textContent = "Copy"; updateTermCopyBtn(); }, 1000);
+}
+
+async function pasteIntoTerm(): Promise<void> {
+  const t = activeTerm();
+  if (!t || t.exited) return;
+  let text: string;
+  try {
+    text = await window.api.clipboardRead();
+  } catch {
+    try { text = await navigator.clipboard.readText(); } catch { text = ""; }
+  }
+  if (text) void call("term_input", { term_id: t.id, data: text });
+}
+
+// ------------------------------------------------- right-click context menu
+let termCtxMenu: HTMLDivElement | null = null;
+function hideTermCtxMenu() {
+  termCtxMenu?.remove();
+  termCtxMenu = null;
+}
+function showTermCtxMenu(x: number, y: number) {
+  hideTermCtxMenu();
+  const t = activeTerm();
+  const hasSel = !!t && t.term.hasSelection();
+  const menu = document.createElement("div");
+  menu.id = "term-ctxmenu";
+  const mk = (label: string, enabled: boolean, fn: () => void) => {
+    const item = document.createElement("div");
+    item.className = "ctx-item" + (enabled ? "" : " disabled");
+    item.textContent = label;
+    if (enabled) item.addEventListener("click", () => { hideTermCtxMenu(); fn(); });
+    menu.appendChild(item);
+  };
+  mk("Copy", hasSel, () => void copyTermSelection());
+  mk("Paste", !!t && !t.exited, () => void pasteIntoTerm());
+  mk("Select All", !!t, () => { t!.term.selectAll(); t!.term.focus(); });
+  menu.style.left = `${Math.min(x, window.innerWidth - 160)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - 120)}px`;
+  document.body.appendChild(menu);
+  termCtxMenu = menu;
+}
+document.addEventListener("mousedown", (e) => {
+  if (termCtxMenu && !termCtxMenu.contains(e.target as Node)) hideTermCtxMenu();
+});
+window.addEventListener("blur", hideTermCtxMenu);
+window.addEventListener("resize", hideTermCtxMenu);
 
 {
   const bar = $("input-tabs");
@@ -2275,6 +2389,7 @@ async function createTerminal(shellId?: string) {
 
 $("term-new-btn").addEventListener("click", () => void openTerminal());
 $("term-retry-btn").addEventListener("click", () => void openTerminal());
+$("term-copy-btn").addEventListener("click", () => void copyTermSelection());
 $("terminal-btn").addEventListener("click", () => {
   (document.querySelector('#input-tabs .tab[data-inputtab="terminal"]') as HTMLButtonElement).click();
 });
@@ -2560,7 +2675,7 @@ $("input").addEventListener("keydown", (e) => {
     if (e.key === "ArrowUp") { e.preventDefault(); SKILL_MENU.hi = (SKILL_MENU.hi - 1 + SKILL_MENU.items.length) % SKILL_MENU.items.length; renderSkillMenu(); return; }
     if (e.key === "Tab") { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
     if (e.key === "Escape") { e.preventDefault(); closeSkillMenu(); return; }
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
+    if ( e.key === "Enter" && !e.shiftKey) { e.preventDefault(); selectSkill(SKILL_MENU.items[SKILL_MENU.hi]); return; }
   }
   // Enter sends; Shift+Enter inserts a newline
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -2827,7 +2942,7 @@ function addLocalProject(): Promise<string | null> {
       busy = true;
       addBtn.disabled = true;
       addBtn.textContent = "Checking...";
-      const di7 = await validate();
+      const dir = await validate();
       busy = false;
       addBtn.disabled = false;
       addBtn.textContent = "Add";
@@ -2868,7 +2983,11 @@ function browseRemoteDir(initial: string): Promise<string | null> {
 
     async function load(dir: string) {
       const r = await call("list_dir", { path: dir });
-      if (r && r.__error) { msg.className = "msg err"; msg.textContent = r.__error; return; }
+      if (r && r.__error) {
+        msg.className = "msg err";
+        msg.textContent = r.__error;
+        return;
+      }
       msg.textContent = "";
       cur = r.path;
       pathbar.value = cur;
@@ -2931,8 +3050,9 @@ async function projectsDialog(): Promise<void> {
   listEl.addEventListener("click", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".projrow");
     if (!row) return;
-    selected = list[Number(row.dataset.idx)] ?? null;
-    render();
+    const was = row.classList.contains("selected");
+    listEl.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
+    if (!was) row.classList.add("selected");
   });
   listEl.addEventListener("dblclick", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".projrow");

@@ -442,6 +442,43 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   font-size: 13px;
   line-height: 1.2;
 }
+#term-copy-btn {
+  padding: 1px 7px;
+  font-size: 11.5px;
+}
+#term-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* terminal right-click context menu (copy/paste/select-all) */
+#term-ctxmenu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 150px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25);
+  padding: 3px 0;
+  font-size: 12.5px;
+  user-select: none;
+}
+#term-ctxmenu .ctx-item {
+  padding: 4px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#term-ctxmenu .ctx-item:hover {
+  background: var(--hover);
+}
+#term-ctxmenu .ctx-item.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#term-ctxmenu .ctx-item.disabled:hover {
+  background: none;
+}
 #prompt-pane {
   flex: 1;
   min-height: 0;
