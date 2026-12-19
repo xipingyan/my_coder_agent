@@ -144,6 +144,33 @@ const app = spawnApp({});
   if (!/CDP_PASTE_MARKER/.test(out2)) throw new Error("paste fallback did not insert the marker into the terminal");
   console.log("  paste fallback (native clipboard) OK");
 
+  // Ctrl+Insert and Ctrl+C with a selection copy; Ctrl+C without one must
+  // still reach the shell as the interrupt character.
+  await get("window.__activeTerm().selectAll(); window.api.clipboardWrite('')");
+  await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Insert', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  await wait(300);
+  if (!/CDP_CLIP_OK/.test(await get("window.api.clipboardRead()"))) throw new Error("Ctrl+Insert did not copy selection");
+  await get("window.api.clipboardWrite('')");
+  await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  await wait(300);
+  if (!/CDP_CLIP_OK/.test(await get("window.api.clipboardRead()"))) throw new Error("Ctrl+C did not copy selection");
+  await get("window.__activeTerm().clearSelection(); window.__termInputData = []; window.__activeTerm().onData(data => window.__termInputData.push(data));");
+  await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true, cancelable: true }))`);
+  await wait(100);
+  if (!(await get("window.__termInputData")).includes("\x03")) throw new Error("Ctrl+C without selection did not send interrupt");
+
+  // Paste through xterm, including bracketed-paste framing and newline
+  // normalization, rather than forwarding raw clipboard text to the PTY.
+  await get("window.__activeTerm().write('\\x1b[?2004h'); window.api.clipboardWrite('FIRST\\nSECOND'); window.__termInputData = [];");
+  await wait(100);
+  await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Insert', shiftKey: true, bubbles: true, cancelable: true }))`);
+  await wait(300);
+  const paste = (await get("window.__termInputData")).join("");
+  if (paste !== "\x1b[200~FIRST\rSECOND\x1b[201~") throw new Error("Shift+Insert did not use bracketed paste: " + JSON.stringify(paste));
+  await get("window.__activeTerm().selectAll(); document.querySelector('#term-tabs .term-tab .close').click()");
+  if (!await get("document.getElementById('term-copy-btn').disabled")) throw new Error("Copy remains enabled after closing last terminal");
+  console.log("  keyboard shortcuts and bracketed paste OK");
+
   console.log("TERM CLIPBOARD TEST PASS");
   ws.close();
   await killApp(app);

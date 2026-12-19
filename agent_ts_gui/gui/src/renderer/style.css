@@ -393,6 +393,7 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #term-controls {
   display: flex;
   align-items: center;
+  flex: 1;
   gap: 6px;
   padding-right: 4px;
   min-width: 0;
@@ -400,6 +401,8 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #term-tabs {
   display: flex;
   align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
   gap: 4px;
   overflow-x: auto;
   max-width: 360px;
@@ -436,6 +439,8 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #term-shell-select {
   font-size: 11.5px;
   padding: 1px 4px;
+  min-width: 0;
+  max-width: 120px;
 }
 #term-new-btn {
   padding: 1px 7px;

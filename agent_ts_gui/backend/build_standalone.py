@@ -31,6 +31,11 @@ def main() -> None:
     for sub in ("prompts/defaults", "defaults", "skills"):
         data_args += ["--add-data", f"{HERE / 'coder_agent' / sub}{sep}coder_agent/{sub}"]
 
+    # pywinpty's ConPTY and winpty backends require their companion executables,
+    # which PyInstaller's normal import analysis does not collect.
+    if sys.platform == "win32":
+        data_args += ["--collect-all", "winpty"]
+
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--onefile", "--name", NAME,

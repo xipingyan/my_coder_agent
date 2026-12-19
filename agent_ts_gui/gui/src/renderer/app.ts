@@ -2164,6 +2164,7 @@ async function closeTerminal(termId: string) {
     activeTermId = next ?? null;
     if (next) activateTerminal(next);
   }
+  updateTermCopyBtn();
 }
 
 async function openTerminal(shellId?: string) {
@@ -2238,7 +2239,9 @@ async function createTerminal(shellId?: string) {
   setTerminalStatus("");
 
   term.onData((data) => {
-    if (!inst.exited) void call("term_input", { term_id: termId, data });
+    if (!inst.exited) void call("term_input", { term_id: termId, data }).then((r) => {
+      if (r?.__error && TERMS.has(termId)) setTerminalStatus(`Terminal input failed: ${r.__error}`, true);
+    });
   });
   term.onResize((sz) => {
     if (!inst.exited) void call("term_resize", { term_id: termId, cols: sz.cols, rows: sz.rows });
@@ -2248,19 +2251,18 @@ async function createTerminal(shellId?: string) {
   // xterm renders its own text layer, so the browser cannot copy from it.
   // Expose the selection through: a Copy button in the tab bar, a
   // right-click context menu (Copy / Paste / Select All), and the standard
-  // Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Insert / Shift+Insert shortcuts.
+  // Ctrl+C (with a selection), Ctrl+Shift+C / V and Ctrl+Insert / Shift+Insert.
   const selHandler = () => updateTermCopyBtn();
   term.onSelectionChange(selHandler);
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true;
-    if (e.ctrlKey && !e.altKey && !e.metaKey) {
-      const k = e.key.toLowerCase();
-      if (k === "c" && e.shiftKey && term.hasSelection()) {
-        void copyTermSelection(); e.preventDefault(); return false;
-      }
-      if (k === "insert" && e.shiftKey && term.hasSelection()) {
-        void copyTermSelection(); e.preventDefault(); return false;
-      }
+    if (e.altKey || e.metaKey) return true;
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && (k === "c" || (k === "insert" && !e.shiftKey)) && term.hasSelection()) {
+      void copyTermSelection(); e.preventDefault(); return false;
+    }
+    if ((e.ctrlKey && e.shiftKey && k === "v") || (!e.ctrlKey && e.shiftKey && k === "insert")) {
+      void pasteIntoTerm(); e.preventDefault(); return false;
     }
     return true;
   });
@@ -2275,7 +2277,7 @@ async function createTerminal(shellId?: string) {
     void (async () => {
       let text = "";
       try { text = await window.api.clipboardRead(); } catch { /* ignore */ }
-      if (text) void call("term_input", { term_id: termId, data: text });
+      if (text && !inst.exited) term.paste(text);
     })();
   });
   el.addEventListener("contextmenu", (e) => {
@@ -2308,7 +2310,10 @@ async function copyTermSelection(): Promise<void> {
     // and can be blocked)
     await window.api.clipboardWrite(text);
   } catch {
-    try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+    try { await navigator.clipboard.writeText(text); } catch {
+      setTerminalStatus("Unable to copy terminal selection to the clipboard.", true);
+      return;
+    }
   }
   const btn = $("term-copy-btn") as HTMLButtonElement;
   btn.textContent = "Copied";
@@ -2324,7 +2329,7 @@ async function pasteIntoTerm(): Promise<void> {
   } catch {
     try { text = await navigator.clipboard.readText(); } catch { text = ""; }
   }
-  if (text) void call("term_input", { term_id: t.id, data: text });
+  if (text && !t.exited) t.term.paste(text);
 }
 
 // ------------------------------------------------- right-click context menu

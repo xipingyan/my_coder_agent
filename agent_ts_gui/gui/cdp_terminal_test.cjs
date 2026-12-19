@@ -63,6 +63,7 @@ const app = spawnApp({});
   if (!shortcutVisible) throw new Error("terminal shortcut is not visible");
 
   // A backend failure must be visible and retryable rather than a blank pane.
+  await get(`window.__terminalEvents = []; window.api.onEvent(ev => { if (ev.event.startsWith('term_')) window.__terminalEvents.push(ev); });`);
   await get(`window.__sendHook = (method) => { if (method === 'term_shells') throw new Error('test terminal failure'); }`);
   await get("document.getElementById('terminal-btn').click()");
   let errorShown = false;
@@ -89,6 +90,8 @@ const app = spawnApp({});
   const xtermRendered = await get("!!document.querySelector('#term-container .xterm-screen')");
   if (!termVisible || !xtermRendered) throw new Error(`termVisible=${termVisible} xtermRendered=${xtermRendered}`);
 
+  await get(`window.__terminalReplies = []; window.api.onReply(m => { if (m.error) window.__terminalReplies.push(m.error); });`);
+
   // Send a command and verify actual shell output, not merely xterm markup.
   await get("document.querySelector('#term-container textarea.xterm-helper-textarea').focus()");
   await new Promise((res) => {
@@ -109,7 +112,12 @@ const app = spawnApp({});
     if (outputSeen) break;
     await wait(200);
   }
-  if (!outputSeen) throw new Error("shell command output not received");
+  if (!outputSeen) {
+    const output = await get("(() => { const b = window.__activeTerm()?.buffer.active; return b && Array.from({length: b.length}, (_, i) => b.getLine(i)?.translateToString(true)).join('\\n'); })()");
+    const errors = await get("window.__terminalReplies");
+    const events = await get("window.__terminalEvents");
+    throw new Error(`shell command output not received; terminal=${JSON.stringify(output)}; errors=${JSON.stringify(errors)}; events=${JSON.stringify(events)}; app log=${app.getLog()}`);
+  }
 
   // Switch back to Prompt tab and verify prompt-pane is visible
   await get("document.querySelector('#input-tabs .tab[data-inputtab=\"prompt\"]').click()");

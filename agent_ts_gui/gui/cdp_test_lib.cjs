@@ -30,7 +30,8 @@ const IS_WIN = process.platform === "win32";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --------------------------------------------------------------- spawn
-// Spawns the app with an isolated user-data-dir. Returns { proc, pid,
+// Spawns the app with an isolated user-data-dir. Set CDP_APP_PATH to test a
+// packaged application instead of the development build. Returns { proc, pid,
 // userDataDir, port }.
 // Synchronous port check (spawnApp is called from top-level sync context):
 // ss on POSIX, netstat on Windows. Any failure = assume free.
@@ -56,14 +57,14 @@ function spawnApp(opts = {}) {
   const userDataDir = opts.userDataDir || fs.mkdtempSync(path.join(os.tmpdir(), "agent-cdp-ud-"));
   fs.mkdirSync(userDataDir, { recursive: true });
   const args = [
-    ".",
+    ...(process.env.CDP_APP_PATH ? [] : ["."]),
     "--no-sandbox",
     "--disable-gpu",
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
   ];
   if (opts.root) args.push("--root", opts.root);
-  const proc = spawn(electron, args, {
+  const proc = spawn(process.env.CDP_APP_PATH || electron, args, {
     cwd: __dirname,
     env: { ...process.env, ...(opts.env || {}), ELECTRON_DISABLE_SECURITY_WARNINGS: "1" },
     stdio: ["ignore", "pipe", "pipe"],

@@ -95,6 +95,10 @@ try {
             $server = Join-Path $root 'gui\build-resources\backend\coder-agent-server.exe'
             if (-not (Test-Path -LiteralPath $server)) { throw 'Backend executable was not created.' }
 
+            Write-Host '==> Testing the packaged Windows terminal'
+            Invoke-Checked $node @('gui\standalone_terminal_test.cjs', $server, 'cmd')
+            Invoke-Checked $node @('gui\standalone_terminal_test.cjs', $server, 'powershell')
+
             Write-Host '==> Building GUI (electron-builder)'
             Push-Location (Join-Path $root 'gui')
             try { Invoke-Checked $npm @('run', 'dist:win') } finally { Pop-Location }
