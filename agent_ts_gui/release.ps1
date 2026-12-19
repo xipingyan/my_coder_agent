@@ -108,6 +108,19 @@ try {
             $unpacked = Join-Path $output 'win-unpacked'
             if (-not (Test-Path -LiteralPath (Join-Path $unpacked 'Coder Agent.exe'))) { throw 'Unpacked GUI was not created.' }
             if (-not (Test-Path -LiteralPath (Join-Path $output "coder-agent-$version.exe"))) { throw 'Installer was not created.' }
+
+            # Test the actual packaged app, not just the pre-packaging backend:
+            # Electron uses a different backend path and working directory here.
+            Write-Host '==> Testing the packaged GUI terminal'
+            $previousCdpAppPath = $env:CDP_APP_PATH
+            try {
+                $env:CDP_APP_PATH = Join-Path $unpacked 'Coder Agent.exe'
+                Push-Location (Join-Path $root 'gui')
+                try { Invoke-Checked $node @('cdp_terminal_test.cjs') } finally { Pop-Location }
+            } finally {
+                $env:CDP_APP_PATH = $previousCdpAppPath
+            }
+
             $destination = Join-Path $output "coder-agent-$version-win"
             if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
             Move-Item -LiteralPath $unpacked -Destination $destination

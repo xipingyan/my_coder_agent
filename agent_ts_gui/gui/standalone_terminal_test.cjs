@@ -1,5 +1,5 @@
 // Exercise a packaged backend's PTY through the same WebSocket RPCs as the GUI.
-// Usage: node standalone_terminal_test.cjs <path-to-backend-executable>
+// Usage: node standalone_terminal_test.cjs <path-to-backend-executable> [shell-id]
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
 const exe = process.argv[2];
@@ -48,10 +48,12 @@ proc.stdout.on('data', d => {
   });
   socket.on('open', async () => {
     try {
-      const opened = await call('term_open', { shell_id: process.argv[3] || (process.platform === 'win32' ? 'powershell' : 'default') });
+      const shellId = process.argv[3] || (process.platform === 'win32' ? 'powershell' : 'default');
+      const opened = await call('term_open', { shell_id: shellId });
+      if (opened.shell.id !== shellId) throw new Error(`requested ${shellId}, got ${opened.shell.id}`);
       await call('term_input', { term_id: opened.term_id, data: 'echo PACKAGED_PTY_OK\r' });
     } catch (e) { finish(e); }
   });
 });
 proc.on('error', finish);
-proc.on('exit', code => { if (!socket) finish(new Error('backend exited ' + code + ': ' + log)); });
+proc.on('exit', code => { if (!finished) finish(new Error('backend exited ' + code + ': ' + log + '\n' + output)); });

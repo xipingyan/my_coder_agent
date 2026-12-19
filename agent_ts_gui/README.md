@@ -118,8 +118,8 @@ Individual targets: `backend`, `gui`, `remote` (needs a standalone server on
 `127.0.0.1:8931`), or a single GUI test name (`boot`, `theme`, `split`, ...).
 `cd gui && node run_all_tests.cjs [names...]` runs the CDP suite directly
 (starts the remote server itself for the `remote` test).
-On Windows, the release script also tests terminal input against the actual
-packaged backend. Set `CDP_APP_PATH` to the packaged GUI executable to run
+On Windows, the release script tests terminal input against both the packaged
+backend and the unpacked release GUI. Set `CDP_APP_PATH` to the packaged GUI executable to run
 the `terminal` and `term_clipboard` CDP tests against a release build.
 
 ## Status (phased build)
