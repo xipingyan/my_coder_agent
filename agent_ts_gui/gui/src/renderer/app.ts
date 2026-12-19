@@ -2915,7 +2915,7 @@ function addLocalProject(): Promise<string | null> {
       busy = true;
       addBtn.disabled = true;
       addBtn.textContent = "Checking...";
-      const di7 = await validate();
+      const dir = await validate();
       busy = false;
       addBtn.disabled = false;
       addBtn.textContent = "Add";
