@@ -40,6 +40,8 @@ export interface Api {
   winIsMaximized: () => Promise<boolean>;
   winClose: () => Promise<void>;
   openExternal: (url: string) => void;
+  clipboardWrite: (text: string) => Promise<void>;
+  clipboardRead: () => Promise<string>;
 }
 
 export interface Connection {

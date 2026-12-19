@@ -1,6 +1,6 @@
 // Electron main process: owns the window, the Python backend subprocess and the
 // WebSocket bridge to the backend.
-import { app, BrowserWindow, ipcMain, dialog, Menu } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, Menu, clipboard } from "electron";
 import { spawn, ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -343,6 +343,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle("win-is-maximized", () => window?.isMaximized() ?? false);
   ipcMain.handle("win-close", () => window?.close());
+  // native clipboard bridge for the terminal (the web navigator.clipboard API
+  // is unreliable in the renderer: it needs focus/user-gesture and can be blocked)
+  ipcMain.handle("clipboard-write", (_e, text: string) => {
+    clipboard.writeText(String(text ?? ""));
+  });
+  ipcMain.handle("clipboard-read", () => clipboard.readText());
   ipcMain.handle("backend-url", () => backendUrl);
   ipcMain.handle("backend-root", () => backendRoot);
   ipcMain.handle("app-version", () => app.getVersion());

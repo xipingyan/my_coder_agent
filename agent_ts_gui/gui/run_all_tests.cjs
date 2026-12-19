@@ -35,6 +35,7 @@ const SUITES = {
   restart_close: "cdp_restart_close_test.cjs",
   remote: "cdp_remote_test.cjs",
   conn_switch: "cdp_conn_switch_test.cjs",
+  term_clipboard: "cdp_term_clipboard_test.cjs",
 };
 
 function pick() {
