@@ -106,9 +106,19 @@ const app = spawnApp({});
     ws.on("message", handler);
     ws.send(JSON.stringify({ id: mid, method: "Input.dispatchKeyEvent", params: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }, sessionId }));
   });
+  // Read the terminal BUFFER, not the DOM: xterm 6 renders with the canvas
+  // renderer by default (no .xterm-rows element; the DOM renderer only
+  // appears as a fallback), so a DOM-based assertion passes on some machines
+  // and fails on others. The buffer API is renderer-agnostic and still
+  // verifies actual shell output: the echoed command line + the output line.
+  const bufferText = `(() => {
+    const b = window.__activeTerm()?.buffer.active;
+    if (!b) return "";
+    return Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? "").join("\\n");
+  })()`;
   let outputSeen = false;
   for (let i = 0; i < 75; i++) {
-    outputSeen = await get(`(document.querySelector('#term-container .xterm-rows')?.textContent?.match(/CDP_TERM_OK/g) || []).length >= 2`);
+    outputSeen = await get(`(${bufferText}.match(/CDP_TERM_OK/g) || []).length >= 2`);
     if (outputSeen) break;
     await wait(200);
   }
