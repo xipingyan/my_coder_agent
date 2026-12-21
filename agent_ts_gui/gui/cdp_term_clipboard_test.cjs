@@ -3,9 +3,9 @@
 //
 // Flow:
 //   1. open the Terminal tab, run `echo CDP_CLIP_OK`
-//   2. selectAll() in xterm -> Copy button becomes enabled
-//   3. click Copy -> native clipboard (via preload bridge) contains the output
-//   4. right-click context menu shows Copy/Paste/Select All; Copy works
+//   2. selectAll() in xterm -> selection text available, Copy button removed
+//   3. right-click context menu shows Copy/Paste/Select All; Copy works and
+//      reaches the native clipboard (via preload bridge) with a "Copied" flash
 //   5. write a marker to the clipboard, dispatch a paste event on xterm's
 //      helper textarea with EMPTY clipboardData (simulates a blocked web
 //      clipboard) -> the fallback path reads the native clipboard and the
@@ -84,24 +84,22 @@ const app = spawnApp({});
     ws.on("message", handler);
     ws.send(JSON.stringify({ id: mid, method: "Input.insertText", params: { text: "echo CDP_CLIP_OK\r" }, sessionId }));
   });
-  await wait(1500);
+  // wait until the echo output actually lands in the xterm buffer (shell startup
+  // can take longer than a fixed wait)
+  for (let i = 0; i < 40; i++) {
+    const buf = await get("(() => { const b = window.__activeTerm().buffer.active; const lines = []; for (let j = 0; j < b.length; j++) { const l = b.getLine(j); if (l) lines.push(l.translateToString(true)); } return lines.join('\\n'); })()");
+    if (/CDP_CLIP_OK/.test(buf)) break;
+    await wait(200);
+  }
 
-  // 2. select all -> copy button enabled, selection text available
+  // 2. select all -> selection text available; the old Copy button is gone
   await get("window.__activeTerm().selectAll()");
   await wait(200);
-  const btn = await get("(() => { const b = document.getElementById('term-copy-btn'); return { disabled: b.disabled, text: b.textContent }; })()");
-  if (!btn || btn.disabled) throw new Error("Copy button not enabled after selectAll: " + JSON.stringify(btn));
+  if (await get("!!document.getElementById('term-copy-btn')")) throw new Error("term-copy-btn should have been removed");
   const selText = await get("window.__activeTerm().getSelection()");
   if (!/CDP_CLIP_OK/.test(selText)) throw new Error("selection does not contain the output: " + JSON.stringify(selText).slice(0, 200));
 
-  // 3. click Copy -> native clipboard contains the selection
-  await get("document.getElementById('term-copy-btn').click()");
-  await wait(300);
-  const clip = await get("window.api.clipboardRead()");
-  if (!/CDP_CLIP_OK/.test(clip)) throw new Error("clipboard does not contain the copied output: " + JSON.stringify(clip).slice(0, 200));
-  console.log("  copy button -> native clipboard OK");
-
-  // 4. right-click context menu
+  // 3. right-click context menu
   await get(`(() => {
     const el = document.querySelector('#term-container .xterm-screen');
     const r = el.getBoundingClientRect();
@@ -128,9 +126,11 @@ const app = spawnApp({});
   if (!/CDP_CLIP_OK/.test(clip2)) throw new Error("context-menu copy did not reach the clipboard");
   const menuGone = await get("!document.getElementById('term-ctxmenu')");
   if (!menuGone) throw new Error("context menu did not close after click");
+  const flash = await get("(() => { const t = document.querySelector('#term-container .term-toast'); return t ? t.textContent : null; })()");
+  if (!/Copied/.test(flash ?? "")) throw new Error("copy did not flash a 'Copied' toast, got: " + JSON.stringify(flash));
   console.log("  context menu copy OK");
 
-  // 5. paste fallback: native clipboard has a marker, but the web paste event
+  // 4. paste fallback: native clipboard has a marker, but the web paste event
   //    carries NO text (simulates a blocked navigator.clipboard)
   await get("window.api.clipboardWrite('CDP_PASTE_MARKER')");
   await get(`(() => {
@@ -153,7 +153,11 @@ const app = spawnApp({});
   await get("window.api.clipboardWrite('')");
   await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))`);
   await wait(300);
-  if (!/CDP_CLIP_OK/.test(await get("window.api.clipboardRead()"))) throw new Error("Ctrl+C did not copy selection");
+  const clipAfterCtrlC = await get("window.api.clipboardRead()");
+  if (!/CDP_CLIP_OK/.test(clipAfterCtrlC)) {
+    const sel = await get("window.__activeTerm().hasSelection()");
+    throw new Error(`Ctrl+C did not copy selection (hasSelection=${sel})`);
+  }
   await get("window.__activeTerm().clearSelection(); window.__termInputData = []; window.__activeTerm().onData(data => window.__termInputData.push(data));");
   await get(`document.querySelector('.xterm-helper-textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true, cancelable: true }))`);
   await wait(100);
@@ -167,8 +171,17 @@ const app = spawnApp({});
   await wait(300);
   const paste = (await get("window.__termInputData")).join("");
   if (paste !== "\x1b[200~FIRST\rSECOND\x1b[201~") throw new Error("Shift+Insert did not use bracketed paste: " + JSON.stringify(paste));
-  await get("window.__activeTerm().selectAll(); document.querySelector('#term-tabs .term-tab .close').click()");
-  if (!await get("document.getElementById('term-copy-btn').disabled")) throw new Error("Copy remains enabled after closing last terminal");
+  // closing the last terminal: its element (and with it the contextmenu
+  // listener) is gone -> right-clicking the container must do nothing, not throw
+  await get("document.querySelector('#term-tabs .term-tab .close').click()");
+  await wait(300);
+  await get(`(() => {
+    const el = document.getElementById('term-container');
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 40 }));
+  })()`);
+  await wait(200);
+  if (await get("!!document.getElementById('term-ctxmenu')")) throw new Error("context menu appeared after closing the last terminal");
   console.log("  keyboard shortcuts and bracketed paste OK");
 
   console.log("TERM CLIPBOARD TEST PASS");

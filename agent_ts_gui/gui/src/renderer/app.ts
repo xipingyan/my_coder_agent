@@ -2141,7 +2141,6 @@ function activateTerminal(termId: string) {
     fitActiveTerminal();
     TERMS.get(termId)?.term.focus();
   });
-  updateTermCopyBtn();
 }
 
 async function closeTerminal(termId: string) {
@@ -2157,7 +2156,6 @@ async function closeTerminal(termId: string) {
     activeTermId = next ?? null;
     if (next) activateTerminal(next);
   }
-  updateTermCopyBtn();
 }
 
 async function openTerminal(shellId?: string) {
@@ -2242,11 +2240,9 @@ async function createTerminal(shellId?: string) {
 
   // ------------------------------------------------- selection & clipboard
   // xterm renders its own text layer, so the browser cannot copy from it.
-  // Expose the selection through: a Copy button in the tab bar, a
-  // right-click context menu (Copy / Paste / Select All), and the standard
-  // Ctrl+C (with a selection), Ctrl+Shift+C / V and Ctrl+Insert / Shift+Insert.
-  const selHandler = () => updateTermCopyBtn();
-  term.onSelectionChange(selHandler);
+  // Expose the selection through: a right-click context menu
+  // (Copy / Paste / Select All) and the standard Ctrl+C (with a selection),
+  // Ctrl+Shift+C / V and Ctrl+Insert / Shift+Insert.
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true;
     if (e.altKey || e.metaKey) return true;
@@ -2287,10 +2283,17 @@ function activeTerm(): TermInstance | null {
   return activeTermId ? TERMS.get(activeTermId) ?? null : null;
 }
 
-function updateTermCopyBtn() {
-  const btn = $("term-copy-btn") as HTMLButtonElement;
-  const t = activeTerm();
-  btn.disabled = !t || !t.term.hasSelection();
+// Transient success feedback as an overlay toast inside #term-container.
+// It must NOT go through #term-status: that bar is a sibling in the flex
+// column, so showing it resizes the xterm container -> ResizeObserver ->
+// fit() -> the current selection gets cleared (breaking e.g. copy-then-
+// Ctrl+C flows), and the terminal visibly jumps.
+function flashTerminalStatus(message: string) {
+  const toast = document.createElement("div");
+  toast.className = "term-toast";
+  toast.textContent = message;
+  $("term-container").appendChild(toast);
+  setTimeout(() => toast.remove(), 1200);
 }
 
 async function copyTermSelection(): Promise<void> {
@@ -2308,9 +2311,7 @@ async function copyTermSelection(): Promise<void> {
       return;
     }
   }
-  const btn = $("term-copy-btn") as HTMLButtonElement;
-  btn.textContent = "Copied";
-  setTimeout(() => { btn.textContent = "Copy"; updateTermCopyBtn(); }, 1000);
+  flashTerminalStatus("Copied to clipboard");
 }
 
 async function pasteIntoTerm(): Promise<void> {
@@ -2370,7 +2371,7 @@ window.addEventListener("resize", hideTermCtxMenu);
       $("term-pane").classList.toggle("hidden", !isTerm);
       $("term-controls").classList.toggle("hidden", !isTerm);
       // the spacer only applies in prompt mode: in terminal mode term-controls
-      // itself is the flex:1 element that keeps Copy / + pinned to the right
+      // itself is the flex:1 element that keeps + pinned to the right
       $("input-tabs-spacer").classList.toggle("hidden", isTerm);
       if (isTerm) {
         if (!TERMS.size) {
@@ -2390,7 +2391,6 @@ window.addEventListener("resize", hideTermCtxMenu);
 
 $("term-new-btn").addEventListener("click", () => void openTerminal());
 $("term-retry-btn").addEventListener("click", () => void openTerminal());
-$("term-copy-btn").addEventListener("click", () => void copyTermSelection());
 $("terminal-btn").addEventListener("click", () => {
   (document.querySelector('#input-tabs .tab[data-inputtab="terminal"]') as HTMLButtonElement).click();
 });
