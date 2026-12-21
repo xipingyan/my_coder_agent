@@ -1,6 +1,7 @@
-// Regression test: "+ Local project..." in the Projects dialog must add the
-// picked directory to the project list (the name input modal works in Electron,
-// where window.prompt() silently returns null).
+// Regression test: the Projects dialog's inline "Path to project" row opens a
+// typed path directly (Enter / Open, no name prompt, no confirm), and "+ Add
+// project..." adds the picked folder to the history without any confirm modal.
+// Opening the same path twice must not duplicate the history row.
 const { spawnApp, killApp, getWsUrl, connectCdp, wait } = require("./cdp_test_lib.cjs");
 const os = require("os");
 const path = require("path");
@@ -38,47 +39,72 @@ function check(label, ok) {
   await evalJs(`window.__pickDirectory = () => Promise.resolve(${JSON.stringify(ROOT_B)})`);
   await evalJs("document.getElementById('root-label').click()");
   await wait(300);
-  await evalJs("document.querySelector('#modal .add-project').click()");
-  await wait(300);
 
-  // the path input modal must be up; a non-existent path must report an error
-  // and keep the modal open
-  const pathModalUp = await evalJs("!!document.querySelector('.modal-backdrop.stacked .lpath')");
-  check("path input modal appears after clicking add project", pathModalUp);
-  await evalJs(`(() => { const i = document.querySelector('.modal-backdrop.stacked .lpath'); i.value = ${JSON.stringify(ROOT_B + "_no_such_dir")}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  // the path input row lives inside the dialog (below the history), no modal
+  const rowUp = await evalJs("!!document.querySelector('#modal .path-input')");
+  check("path input row is inside the projects dialog", rowUp);
+
+  // a non-existent path must report an error and keep the dialog open
+  await evalJs(`(() => { const i = document.querySelector('#modal .path-input'); i.value = ${JSON.stringify(ROOT_B + "_no_such_dir")}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
   await wait(600);
-  const errMsg = await evalJs("document.querySelector('.modal-backdrop.stacked .msg')?.textContent ?? ''");
-  const stillOpen = await evalJs("!!document.querySelector('.modal-backdrop.stacked .lpath')");
+  const errMsg = await evalJs("document.querySelector('#modal .msg')?.textContent ?? ''");
+  const stillOpen = await evalJs("!!document.querySelector('#modal-backdrop.show')");
   check("non-existent path reports an error and stays open", stillOpen && errMsg.includes("Not a directory"));
 
-  // now type the real path and press Add (validated via the list_dir RPC)
-  const input = await evalJs(`(() => { const i = document.querySelector('.modal-backdrop.stacked .lpath'); i.value = ${JSON.stringify(ROOT_B)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
-  await wait(600);
-
-  // the name input modal must be up (previously window.prompt returned null and
-  // the project was silently dropped)
+  // type the real path and press Enter: opens directly (no name prompt)
+  await evalJs(`(() => { const i = document.querySelector('#modal .path-input'); i.value = ${JSON.stringify(ROOT_B)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
   const promptUp = await evalJs("!!document.querySelector('.modal-backdrop.stacked .pinput')");
-  check("name input modal appears after adding a path", promptUp);
-
-  // accept the pre-filled name (Enter)
-  await evalJs(`document.querySelector('.modal-backdrop.stacked .pinput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
-  await wait(300);
-  const rows = await evalJs("[...document.querySelectorAll('#modal .projrow .pname')].map(e => e.textContent)");
-  check("picked project appears in the list", rows.some((n) => n.includes("proj_b")));
-  const mode = await evalJs("[...document.querySelectorAll('#modal .projrow .pmode')].map(e => e.textContent)");
-  check("project is saved as local", mode.some((m) => m === "local"));
-
-  // Open it: root label switches to B
-  await evalJs(`[...document.querySelectorAll('#modal .projrow')].find(r => r.textContent.includes('proj_b')).click()`);
-  await wait(200);
-  await evalJs("document.querySelector('#modal .open').click()");
+  check("no name prompt modal when opening a typed path", !promptUp);
   let switched = false;
   for (let i = 0; i < 40; i++) {
     const lbl = await evalJs("document.getElementById('titlebar-name').textContent");
     if (lbl && lbl.includes(ROOT_B)) { switched = true; break; }
     await wait(500);
   }
-  check("Open switches to the new local project", switched);
+  check("Enter in the path input opens the project", switched);
+
+  // the opened project is in the history, exactly once
+  const countB = await evalJs(`(() => {
+    const ps = JSON.parse(localStorage.getItem("coder-agent.projects") || "[]");
+    return ps.filter(p => p.path && p.path.toLowerCase().includes("proj_b")).length;
+  })()`);
+  check("opened path remembered once in the history", countB === 1);
+
+  // open the SAME project again via "+ Add project..." (picker) and via the
+  // history: still exactly one entry
+  await evalJs("document.getElementById('root-label').click()");
+  await wait(300);
+  await evalJs("document.querySelector('#modal .add-project').click()");
+  await wait(500);
+  const countB2 = await evalJs(`(() => {
+    const ps = JSON.parse(localStorage.getItem("coder-agent.projects") || "[]");
+    return ps.filter(p => p.path && p.path.toLowerCase().includes("proj_b")).length;
+  })()`);
+  check("re-adding the same folder does not duplicate the history", countB2 === 1);
+
+  // selecting a history row and clicking Open switches to it
+  await evalJs("document.getElementById('root-label').click()");
+  await wait(300);
+  await evalJs(`(() => {
+    // back to A first is not needed: pick the proj_a row (if present) or proj_b
+    const rows = [...document.querySelectorAll('#modal .projrow')];
+    const r = rows.find(r => r.textContent.includes('proj_a')) ?? rows[0];
+    r.click();
+    return true;
+  })()`);
+  await wait(200);
+  const selOk = await evalJs("!!document.querySelector('#modal .projrow.sel')");
+  check("clicking a history row selects it", selOk);
+  await evalJs("document.querySelector('#modal .open').click()");
+  const closed = await evalJs("!(document.querySelector('#modal-backdrop').classList.contains('show'))");
+  check("dialog closed after Open", closed);
+  let openedTarget = false;
+  for (let i = 0; i < 40; i++) {
+    const lbl = await evalJs("document.getElementById('titlebar-name').textContent");
+    if (lbl && (lbl.includes(ROOT_A) || lbl.includes(ROOT_B))) { openedTarget = true; break; }
+    await wait(500);
+  }
+  check("Open button opens the selected project", openedTarget);
 
   cdp.close();
   await killApp(app);

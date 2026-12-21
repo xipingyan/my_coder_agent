@@ -433,7 +433,8 @@ function reloadTaskTypes() {
 }
 
 function savedProjectFor(root: string): SavedProject | null {
-  return loadProjects().find((p) => p.path === root) ?? null;
+  const key = normalizeProjPath(root);
+  return loadProjects().find((p) => normalizeProjPath(p.path) === key) ?? null;
 }
 
 async function openProject(root: string, sessionId: string | null = null) {
@@ -2368,6 +2369,9 @@ window.addEventListener("resize", hideTermCtxMenu);
       $("prompt-pane").classList.toggle("hidden", isTerm);
       $("term-pane").classList.toggle("hidden", !isTerm);
       $("term-controls").classList.toggle("hidden", !isTerm);
+      // the spacer only applies in prompt mode: in terminal mode term-controls
+      // itself is the flex:1 element that keeps Copy / + pinned to the right
+      $("input-tabs-spacer").classList.toggle("hidden", isTerm);
       if (isTerm) {
         if (!TERMS.size) {
           void openTerminal();
@@ -2791,7 +2795,11 @@ function setLastProjectName(name: string | null) {
 }
 
 function rememberProject(name: string, mode: "local" | "remote", path: string) {
-  const list = loadProjects().filter((p) => !(p.name === name && p.path === path));
+  // never keep two entries for the same folder: opening the same path twice
+  // (even with a different trailing slash / separator style) must not add a
+  // duplicate row to the history
+  const key = normalizeProjPath(path);
+  const list = loadProjects().filter((p) => normalizeProjPath(p.path) !== key);
   list.push({ name, mode, path });
   saveProjects(list);
 }
@@ -2835,131 +2843,12 @@ const lastRemotePath = (): string | null => {
   return p ? p.path : null;
 };
 
-function addRemoteProject(): Promise<string | null> {
-  return new Promise((resolve) => {
-    const bd = document.createElement("div");
-    bd.className = "modal-backdrop stacked show";
-    bd.innerHTML =
-      `<div class="modal prompt"><div class="head">Add project (on the server machine)</div>` +
-      `<div class="body"><div class="field"><input type="text" class="rpath" placeholder="~/mygitee/tmp"/></div>` +
-      `<div class="tip" style="font-size:11px;color:var(--text-soft2);margin-top:6px">Path on the machine the agent server runs on. ` +
-      `"user@host:~/path" is accepted too - only the path part is used.</div>` +
-      `<div class="msg"></div></div>` +
-      `<div class="foot"><button class="browse">Browse...</button><span class="flex1"></span>` +
-      `<button class="no">Cancel</button><button class="primary yes">Add</button></div></div>`;
-    document.body.appendChild(bd);
-    const input = bd.querySelector<HTMLInputElement>(".rpath")!;
-    const msg = bd.querySelector(".msg")!;
-    const addBtn = bd.querySelector(".yes") as HTMLButtonElement;
-    const browseBtn = bd.querySelector(".browse") as HTMLButtonElement;
-    input.focus();
-    let busy = false;
-    const close = () => { bd.remove(); };
-
-    async function validate(): Promise<string | null> {
-      const raw = input.value.trim();
-      if (!raw) { msg.className = "msg err"; msg.textContent = "Enter a path first."; return null; }
-      const p = remoteBasePath(raw);
-      const r = await call("list_dir", { path: p });
-      if (r && r.__error) {
-        msg.className = "msg err";
-        msg.textContent = `Not a directory on the server: ${p}\n${r.__error}`;
-        return null;
-      }
-      msg.className = "msg"; msg.textContent = "";
-      return r.path;
-    }
-
-    async function doAdd() {
-      if (busy) return;
-      busy = true;
-      addBtn.disabled = true;
-      addBtn.textContent = "Checking...";
-      const dir = await validate();
-      busy = false;
-      addBtn.disabled = false;
-      addBtn.textContent = "Add";
-      if (!dir) return;
-      close();
-      resolve(dir);
-    }
-    addBtn.addEventListener("click", () => void doAdd());
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") void doAdd(); });
-    browseBtn.addEventListener("click", async () => {
-      browseBtn.disabled = true;
-      const dir = await browseRemoteDir(input.value.trim());
-      browseBtn.disabled = false;
-      if (dir) input.value = dir;
-    });
-    bd.querySelector(".no")!.addEventListener("click", () => { close(); resolve(null); });
-    if (lastRemotePath()) input.value = lastRemotePath()!;
-  });
-}
-
-// local "add project": a text input (the fast path - most users know the
-// path, and it is friendlier on Linux than the native dialog) validated
-// through the list_dir RPC (which also expands ~), with the native folder
-// picker as a "Browse..." fallback.
-function addLocalProject(): Promise<string | null> {
-  return new Promise((resolve) => {
-    const bd = document.createElement("div");
-    bd.className = "modal-backdrop stacked show";
-    bd.innerHTML =
-      `<div class="modal prompt"><div class="head">Add project (on this machine)</div>` +
-      `<div class="body"><div class="field"><input type="text" class="lpath" placeholder="/path/to/project"/></div>` +
-      `<div class="tip" style="font-size:11px;color:var(--text-soft2);margin-top:6px">Path on this machine (~ is expanded). ` +
-      `Or use Browse... for the native folder dialog.</div>` +
-      `<div class="msg"></div></div>` +
-      `<div class="foot"><button class="browse">Browse...</button><span class="flex1"></span>` +
-      `<button class="no">Cancel</button><button class="primary yes">Add</button></div></div>`;
-    document.body.appendChild(bd);
-    const input = bd.querySelector<HTMLInputElement>(".lpath")!;
-    const msg = bd.querySelector(".msg")!;
-    const addBtn = bd.querySelector(".yes") as HTMLButtonElement;
-    const browseBtn = bd.querySelector(".browse") as HTMLButtonElement;
-    input.focus();
-    let busy = false;
-    const close = () => { bd.remove(); };
-
-    async function validate(): Promise<string | null> {
-      const raw = input.value.trim();
-      if (!raw) { msg.className = "msg err"; msg.textContent = "Enter a path first."; return null; }
-      const r = await call("list_dir", { path: raw });
-      if (r && r.__error) {
-        msg.className = "msg err";
-        msg.textContent = `Not a directory on this machine: ${raw}\n${r.__error}`;
-        return null;
-      }
-      msg.className = "msg"; msg.textContent = "";
-      return r.path;
-    }
-
-    async function doAdd() {
-      if (busy) return;
-      busy = true;
-      addBtn.disabled = true;
-      addBtn.textContent = "Checking...";
-      const dir = await validate();
-      busy = false;
-      addBtn.disabled = false;
-      addBtn.textContent = "Add";
-      if (!dir) return;
-      close();
-      resolve(dir);
-    }
-    addBtn.addEventListener("click", () => void doAdd());
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") void doAdd(); });
-    browseBtn.addEventListener("click", async () => {
-      browseBtn.disabled = true;
-      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
-      // the native picker, which a headless test cannot drive.
-      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
-      const dir = await pick();
-      browseBtn.disabled = false;
-      if (dir) input.value = dir;
-    });
-    bd.querySelector(".no")!.addEventListener("click", () => { close(); resolve(null); });
-  });
+// Normalise a project path for duplicate detection: same separators, no
+// trailing slash (case-insensitive on Windows).
+function normalizeProjPath(p: string): string {
+  let s = p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (/^[a-zA-Z]:/.test(s)) s = s.toLowerCase();
+  return s;
 }
 
 // remote directory browser: a simple path bar + entry list via the list_dir RPC
@@ -3015,6 +2904,9 @@ async function projectsDialog(): Promise<void> {
   // folder dialog on this machine would pick paths the server cannot see; the
   // dialog therefore only shows projects matching the current connection mode
   const remoteMode = (await window.api.getConnMode().catch(() => "local")) === "remote";
+  // snapshot of localStorage: the dialog works on this copy and merges its
+  // changes back by path, so entries the backend added meanwhile (a project
+  // opened outside the dialog) are not lost
   const list = loadProjects().filter((p) => p.mode === (remoteMode ? "remote" : "local"));
   const last = lastProjectName();
   const modal = $("modal");
@@ -3023,6 +2915,10 @@ async function projectsDialog(): Promise<void> {
     `<div class="head">Projects</div>` +
     `<div class="body"><div class="projlist"></div>` +
     `<div class="msg"></div>` +
+    // path input lives right below the history: type/pick a path, then Open
+    // opens it directly (no confirm / name dialog)
+    `<div class="addrow"><input type="text" class="path-input" placeholder="Path to project (${remoteMode ? "on the server machine" : "on this machine"}, ~ is expanded)"/>` +
+    `<button class="browse">Browse...</button><button class="primary open-path">Open</button></div>` +
     `<div class="btnrow"><button class="add-project">+ Add project...</button>` +
     `<button class="rename">Rename</button><button class="del">Delete</button></div>` +
     `<div class="tip" style="font-size:11px;color:var(--text-soft2)">${remoteMode
@@ -3031,13 +2927,18 @@ async function projectsDialog(): Promise<void> {
     `<div class="foot"><button class="open">Open</button><span class="flex1"></span><button class="primary yes">Close</button></div>`;
   const listEl = modal.querySelector(".projlist")!;
   const msg = modal.querySelector(".msg")!;
+  const pathInput = modal.querySelector<HTMLInputElement>(".path-input")!;
+  const openPathBtn = modal.querySelector(".open-path") as HTMLButtonElement;
+  const browseBtn = modal.querySelector(".browse") as HTMLButtonElement;
   let selected: SavedProject | null = null;
 
   function render() {
-    listEl.innerHTML = list.map((p, i) =>
-      `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}" title="Double-click to open">` +
-      `<span class="pname">${esc(p.name)}${p.name === last ? "  (last)" : ""}</span>` +
-      `<span class="pmode">${p.mode}</span><span class="ppath">${esc(p.path)}</span></div>`).join("");
+    listEl.innerHTML = list.length
+      ? list.map((p, i) =>
+        `<div class="projrow${p === selected ? " sel" : ""}" data-idx="${i}" title="Double-click to open">` +
+        `<span class="pname">${esc(p.name)}${p.name === last ? "  (last)" : ""}</span>` +
+        `<span class="pmode">${p.mode}</span><span class="ppath">${esc(p.path)}</span></div>`).join("")
+      : `<div class="muted" style="padding:8px 10px">no projects yet</div>`;
   }
   render();
 
@@ -3047,9 +2948,14 @@ async function projectsDialog(): Promise<void> {
   listEl.addEventListener("click", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".projrow");
     if (!row) return;
-    const was = row.classList.contains("selected");
-    listEl.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
-    if (!was) row.classList.add("selected");
+    const was = row.classList.contains("sel");
+    listEl.querySelectorAll(".projrow.sel").forEach((x) => x.classList.remove("sel"));
+    if (!was) {
+      row.classList.add("sel");
+      selected = list[Number(row.dataset.idx)] ?? null;
+    } else {
+      selected = null;
+    }
   });
   listEl.addEventListener("dblclick", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".projrow");
@@ -3065,19 +2971,95 @@ async function projectsDialog(): Promise<void> {
     void openProjectNamed(selected.name, selected.mode, selected.path);
   });
 
-  // add a project for the current connection mode: a path text input in both
-  // modes (validated via list_dir, with the native folder picker / directory
-  // browser as "Browse..." fallback). The saved project's mode is the
-  // connection mode, so it only shows in the matching dialog.
+  // open the typed/picked path straight away: no name prompt, no confirm.
+  // openProjectNamed remembers it in the history (duplicates are merged by
+  // path in rememberProject) and closes over to the chat.
+  let openingPath = false;
+  async function openTypedPath(): Promise<void> {
+    if (openingPath) return;
+    const raw = pathInput.value.trim();
+    if (!raw) {
+      msg.className = "msg err";
+      msg.textContent = "Enter a path first.";
+      return;
+    }
+    openingPath = true;
+    openPathBtn.disabled = true;
+    const prevLabel = openPathBtn.textContent;
+    openPathBtn.textContent = "Checking...";
+    // validate + canonicalise through list_dir (also expands ~)
+    const probe = remoteMode ? remoteBasePath(raw) : raw;
+    const r = await call("list_dir", { path: probe });
+    openingPath = false;
+    openPathBtn.disabled = false;
+    openPathBtn.textContent = prevLabel;
+    if (!r || r.__error) {
+      msg.className = "msg err";
+      msg.textContent = `Not a directory${remoteMode ? " on the server" : " on this machine"}: ${probe}` +
+        (r && r.__error ? `\n${r.__error}` : "");
+      return;
+    }
+    msg.className = "msg"; msg.textContent = "";
+    const name = probe.split(/[\\/]/).filter(Boolean).pop() ?? r.path;
+    $("modal-backdrop").classList.remove("show");
+    void openProjectNamed(name, remoteMode ? "remote" : "local", r.path);
+  }
+  openPathBtn.addEventListener("click", () => void openTypedPath());
+  pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") void openTypedPath(); });
+  browseBtn.addEventListener("click", async () => {
+    browseBtn.disabled = true;
+    let dir: string | null = null;
+    if (remoteMode) {
+      dir = await browseRemoteDir(pathInput.value.trim());
+    } else {
+      // __pickDirectory is a CDP-test hook (see window.__onEvent); defaults to
+      // the native picker, which a headless test cannot drive.
+      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
+      dir = await pick();
+    }
+    browseBtn.disabled = false;
+    if (dir) {
+      pathInput.value = dir;
+      if (remoteMode) {
+        // browseRemoteDir reuses #modal, so this dialog's markup is gone; the
+        // picked path is already in the input for the next time it opens
+        $("modal-backdrop").classList.remove("show");
+      } else {
+        void openTypedPath(); // picking a folder opens it right away
+      }
+    }
+  });
+
+  // "+ Add project..." goes directly to folder browsing (native picker in
+  // local mode, directory browser on the server in remote mode); picking a
+  // folder adds it to the history without any confirm dialog.
   modal.querySelector(".add-project")!.addEventListener("click", async () => {
-    const dir = remoteMode ? await addRemoteProject() : await addLocalProject();
+    let dir: string | null = null;
+    if (remoteMode) {
+      dir = await browseRemoteDir(lastRemotePath() ?? "");
+    } else {
+      const pick: () => Promise<string | null> = (window as any).__pickDirectory ?? window.api.pickDirectory;
+      dir = await pick();
+    }
     if (!dir) return;
-    const name = await promptModal("Project name:", dir.split(/[\\/]/).filter(Boolean).pop() ?? dir);
-    if (!name) return;
-    list.push({ name, mode: remoteMode ? "remote" : "local", path: dir });
-    saveProjects(list);
-    selected = list[list.length - 1];
-    render();
+    const key = normalizeProjPath(dir);
+    let p = list.find((x) => normalizeProjPath(x.path) === key);
+    if (!p) {
+      p = { name: dir.split(/[\\/]/).filter(Boolean).pop() ?? dir, mode: remoteMode ? "remote" : "local", path: dir };
+      list.push(p);
+    }
+    // merge into localStorage by path (keeps entries added meanwhile)
+    const stored = loadProjects().filter((x) => normalizeProjPath(x.path) !== key);
+    stored.push(p);
+    saveProjects(stored);
+    selected = p;
+    if (remoteMode) {
+      // browseRemoteDir reuses #modal, so the dialog markup is gone: reopen it
+      // (fresh from localStorage) with the new row already saved
+      void projectsDialog();
+    } else {
+      render();
+    }
   });
   modal.querySelector(".rename")!.addEventListener("click", async () => {
     if (!selected) return;

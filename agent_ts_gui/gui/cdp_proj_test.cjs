@@ -45,34 +45,25 @@ function check(label, ok) {
   const rows = await evalJs("[...document.querySelectorAll('#modal .projrow .pname')].map(e => e.textContent)");
   check("auto-opened project is in the list", rows.some((n) => n.includes("agent_ts_gui")));
 
-  // 3) local mode: "+ Add project..." opens the path input modal (validated via
-  // list_dir, Browse... uses the native picker); the remote dir browser is
-  // covered by cdp_remote_test
-  await evalJs("document.querySelector('#modal .yes').click()"); // close projects dialog
-  await wait(200);
+  // 3) local mode: "+ Add project..." goes straight to the folder picker (the
+  // __pickDirectory hook stands in for the native dialog) and adds the folder
+  // to the history with no name prompt / confirm; the path input row sits in
+  // the dialog itself. The remote dir browser is covered by cdp_remote_test.
   const add = await evalJs(`(async () => {
-    window.__pickDirectory = () => Promise.resolve("/tmp");
-    document.getElementById('root-label').click();
-    await new Promise(r => setTimeout(r, 200));
+    window.__pickDirectory = () => Promise.resolve(${JSON.stringify(require("os").tmpdir())});
     document.querySelector('#modal .add-project').click();
-    await new Promise(r => setTimeout(r, 500));
-    // the path input modal must be up; type a path and press Add
-    const pathUp = !!document.querySelector('.modal-backdrop.stacked .lpath');
-    const i = document.querySelector('.modal-backdrop.stacked .lpath');
-    i.value = "/tmp";
-    i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await new Promise(r => setTimeout(r, 800));
-    // the name input modal must be up (no remote dir browser rows)
-    const promptUp = !!document.querySelector('.modal-backdrop.stacked .pinput');
+    const stacked = !!document.querySelector('.modal-backdrop.stacked');
     const hasBrowser = !!document.querySelector('#modal .pathbar');
-    document.querySelector('.modal-backdrop.stacked .pno')?.click()
-      ?? document.querySelector('.modal-backdrop.stacked .no')?.click();
-    await new Promise(r => setTimeout(r, 200));
-    document.querySelector('#modal .yes').click();
-    return JSON.stringify({ pathUp, promptUp, hasBrowser });
+    const hasPathInput = !!document.querySelector('#modal .path-input');
+    const rows = [...document.querySelectorAll('#modal .projrow .ppath')].map(e => e.textContent);
+    return JSON.stringify({ stacked, hasBrowser, hasPathInput, rows });
   })()`);
   const a = JSON.parse(add);
-  check("local mode: add uses path input (name prompt, no dir browser)", a.pathUp && a.promptUp && !a.hasBrowser);
+  const picked = require("path").normalize(require("os").tmpdir());
+  check("local mode: add-project picks a folder with no extra modal",
+    !a.stacked && !a.hasBrowser && a.hasPathInput
+    && a.rows.some((p) => require("path").normalize(p) === picked));
 
   cdp.close();
   await killApp(app);

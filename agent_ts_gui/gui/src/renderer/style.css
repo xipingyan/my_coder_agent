@@ -393,7 +393,8 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #term-controls {
   display: flex;
   align-items: center;
-  flex: 1;
+  justify-content: flex-end; /* keep Copy / + flush to the right edge */
+  flex: 1 1 0;
   gap: 6px;
   padding-right: 4px;
   min-width: 0;
@@ -401,11 +402,10 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #term-tabs {
   display: flex;
   align-items: center;
-  flex: 0 1 auto;
+  flex: 1 1 auto; /* tabs eat the leftover space so the buttons stay right-aligned */
   min-width: 0;
   gap: 4px;
   overflow-x: auto;
-  max-width: 360px;
 }
 .term-tab {
   display: inline-flex;
@@ -860,6 +860,10 @@ fieldset.grp legend { font-weight: bold; padding: 0 6px; }
 .modal .btnrow { display: flex; gap: 8px; margin: 10px 0; }
 .modal .flex1 { flex: 1; }
 .modal .projlist { max-height: 45vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; }
+/* "Path to project" row, right below the history: type/pick + Open opens it */
+.modal .addrow { display: flex; gap: 8px; align-items: center; margin: 8px 0 0 0; }
+.modal .addrow .path-input { flex: 1; min-width: 0; }
+.modal .addrow button { flex: none; }
 .modal .projrow {
   display: flex; align-items: center; gap: 10px;
   padding: 6px 10px; cursor: pointer; border-bottom: 1px solid var(--row-border);
