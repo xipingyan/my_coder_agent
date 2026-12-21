@@ -1,4 +1,5 @@
-// Verify the api_key field in Settings > Model has a datalist quick-pick (same style as base_url).
+// Verify the api_key field in Settings > Model has a history combobox quick-pick
+// (same style as base_url; see cdp_combobox_test.cjs for the behavior tests).
 const { spawnApp, killApp, getWsUrl, connectCdp, wait } = require("./cdp_test_lib.cjs");
 const path = require("path");
 
@@ -29,17 +30,17 @@ const app = spawnApp({ root: process.env.TEST_ROOT || path.resolve(__dirname, ".
 
   const r = await evalJs(`JSON.stringify({
     hasInput: !!document.querySelector('[data-s="server"][data-k="api_key"]'),
+    inCombo: !!document.querySelector('.combo input[data-s="server"][data-k="api_key"]'),
+    btn: !!document.querySelector('.combo input[data-s="server"][data-k="api_key"]')
+      && !!document.querySelector('.combo input[data-s="server"][data-k="api_key"]').closest(".combo").querySelector(".combo-btn"),
     listAttr: document.querySelector('[data-s="server"][data-k="api_key"]') && document.querySelector('[data-s="server"][data-k="api_key"]').getAttribute("list"),
-    hasDl: !!document.getElementById("apikey-dl"),
-    dlOptions: document.getElementById("apikey-dl") ? document.getElementById("apikey-dl").options.length : -1,
-    baseList: document.querySelector('[data-s="server"][data-k="base_url"]') && document.querySelector('[data-s="server"][data-k="base_url"]').getAttribute("list"),
   })`);
   console.log("api_key field:", r);
   const o = JSON.parse(r);
   if (!o.hasInput) throw new Error("api_key input missing");
-  if (o.listAttr !== "apikey-dl") throw new Error("api_key input not linked to datalist, got: " + o.listAttr);
-  if (!o.hasDl) throw new Error("apikey-dl datalist missing");
-  console.log("OK: api_key has datalist quick-pick (options:", o.dlOptions, "), base_url list:", o.baseList);
+  if (!o.inCombo || !o.btn) throw new Error("api_key input is not a combobox (.combo + .combo-btn)");
+  if (o.listAttr !== null) throw new Error("api_key still linked to a datalist: " + o.listAttr);
+  console.log("OK: api_key has a history combobox quick-pick");
 
   // close dialog
   await evalJs("document.querySelector('#modal .no') && document.querySelector('#modal .no').click()");

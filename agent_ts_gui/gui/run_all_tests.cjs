@@ -30,6 +30,7 @@ const SUITES = {
   files: "cdp_files_test.cjs",
   theme: "cdp_theme_test.cjs",
   guisettings: "cdp_gui_settings_test.cjs",
+  combobox: "cdp_combobox_test.cjs",
   md: "cdp_md_test.cjs",
   skill: "cdp_skill_test.cjs",
   debug: "cdp_debug_test.cjs",

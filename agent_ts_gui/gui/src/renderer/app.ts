@@ -4,6 +4,7 @@ import { marked } from "marked";
 import hljs from "highlight.js";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { attachCombobox, type Combobox } from "./combobox";
 
 // ------------------------------------------------------------------ helpers
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -1346,26 +1347,21 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     }
     // guard: if the config has not loaded yet (Settings opened before the
     // project finished opening) the server fields may be absent - skip the
-    // model-history datalist instead of crashing the whole dialog
+    // model-history combobox instead of crashing the whole dialog
     const modelInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="model"]');
-    const providerSel = modelPage.querySelector<HTMLElement>('[data-s="server"][data-k="provider"]');
-    let updateModelDl: (() => void) | null = null;
-    if (modelInput && providerSel) {
-      const input = modelInput;
-      modelInput.setAttribute("list", "model-dl");
-      const modelDl = modelPage.ownerDocument.createElement("datalist");
-      modelDl.id = "model-dl";
-      modelPage.appendChild(modelDl);
-      updateModelDl = () => {
+    let modelCb: Combobox | null = null;
+    if (modelInput) {
+      // per-provider history; the current value is pinned first even if it is
+      // not recorded yet (the getter runs on every open/filter, so a provider
+      // switch or a fresh recordModel is picked up without extra plumbing)
+      modelCb = attachCombobox(modelInput, () => {
         const provider = cfg.server?.provider ?? "";
-        const cur = input.value.trim();
+        const cur = modelInput.value.trim();
         const list = modelHistory()[provider] ?? [];
-        const opts = cur && !list.includes(cur) ? [cur, ...list] : list;
-        modelDl.innerHTML = opts.map((m) => `<option value="${esc(m)}"></option>`).join("");
-      };
-      updateModelDl();
-      providerSel.addEventListener("change", () => updateModelDl?.());
+        return cur && !list.includes(cur) ? [cur, ...list] : list;
+      });
     }
+    const refreshComboboxes = () => modelCb?.refresh();
 
     // ---- base_url history (gui settings file): quick-pick previously used URLs
     function baseUrlHistory(): string[] {
@@ -1378,13 +1374,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     }
     const baseUrlInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="base_url"]');
     if (baseUrlInput) {
-      baseUrlInput.setAttribute("list", "baseurl-dl");
-      const urlDl = modelPage.ownerDocument.createElement("datalist");
-      urlDl.id = "baseurl-dl";
-      modelPage.appendChild(urlDl);
-      const cur = baseUrlInput.value.trim();
-      const opts = cur && !baseUrlHistory().includes(cur) ? [cur, ...baseUrlHistory()] : baseUrlHistory();
-      urlDl.innerHTML = opts.map((u) => `<option value="${esc(u)}"></option>`).join("");
+      attachCombobox(baseUrlInput, () => {
+        const cur = baseUrlInput.value.trim();
+        const list = baseUrlHistory();
+        return cur && !list.includes(cur) ? [cur, ...list] : list;
+      });
     }
 
     // ---- api_key history (gui settings file): quick-pick previously used keys
@@ -1398,13 +1392,11 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
     }
     const apiKeyInput = modelPage.querySelector<HTMLInputElement>('[data-s="server"][data-k="api_key"]');
     if (apiKeyInput) {
-      apiKeyInput.setAttribute("list", "apikey-dl");
-      const keyDl = modelPage.ownerDocument.createElement("datalist");
-      keyDl.id = "apikey-dl";
-      modelPage.appendChild(keyDl);
-      const cur = apiKeyInput.value.trim();
-      const opts = cur && !apiKeyHistory().includes(cur) ? [cur, ...apiKeyHistory()] : apiKeyHistory();
-      keyDl.innerHTML = opts.map((k) => `<option value="${esc(k)}"></option>`).join("");
+      attachCombobox(apiKeyInput, () => {
+        const cur = apiKeyInput.value.trim();
+        const list = apiKeyHistory();
+        return cur && !list.includes(cur) ? [cur, ...list] : list;
+      });
     }
 
     const ctxPage = modal.querySelector<HTMLElement>('.page[data-p="context"]')!;
@@ -1655,7 +1647,7 @@ async function settingsDialog(initialTab = "model"): Promise<boolean> {
       recordBaseUrl(c.server?.base_url ?? "");
       recordApiKey(c.server?.api_key ?? "");
       for (const m of r.models ?? []) recordModel(provider, m);
-      updateModelDl?.();
+      refreshComboboxes();
       showMsg(modelPage, true, `Models:\n${(r.models ?? []).join("\n")}\n\n${r.context_text ?? ""}`);
     });
     ctxPage.querySelector(".detect")!.addEventListener("click", async () => {
