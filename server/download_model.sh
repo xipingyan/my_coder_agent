@@ -12,8 +12,11 @@ source "$SCRIPT_DIR/vllm-env/bin/activate"
 # model_id='unsloth/Qwen3.8-27B-GGUF MTP Qwen3.8-27B-UD-Q5_K_XL.gguf config.json imatrix_unsloth.gguf mmproj-BF16.gguf mmproj-F16.gguf'
 # model_id='bartowski/Qwen2.5-Coder-32B-Instruct-GGUF Qwen2.5-Coder-32B-Instruct-Q4_K_M.gguf'
 
-model_id='bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF DeepSeek-Coder-V2-Lite-Instruct-Q6_K_L.gguf'
-model_id='OpenVINO/Qwen3.8-27B-int4-ov'
+# model_id='bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF DeepSeek-Coder-V2-Lite-Instruct-Q6_K_L.gguf'
+# model_id='OpenVINO/Qwen3.8-27B-int4-ov'
+
+# qwen4 35b a3b
+model_id='unsloth/Qwen4-35B-A3B-GGUF'
 
 # Refer: https://hf-mirror.com/
 export HF_ENDPOINT=https://hf-mirror.com
