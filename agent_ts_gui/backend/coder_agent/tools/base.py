@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
+import re
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-from ..paths import agent_read_roots
 from ..util import truncate_middle
+
+# Windows reserved device names (NUL, CON, COM1, ...): pseudo-files, meaningless to read.
+# On POSIX these are ordinary file names, so the check only runs on Windows.
+_WIN_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM\d+|LPT\d+)$", re.IGNORECASE)
+# Module-level so tests can patch it (patching os.name itself would break pathlib,
+# which picks its Path flavour from os.name at call time).
+_IS_WIN = os.name == "nt"
 
 
 class ToolError(Exception):
@@ -28,22 +38,73 @@ class ToolContext:
     snapshots: Optional[SnapshotRecorder] = None
     agent_id: str = "main"
     max_output_chars: int = 12000
-    read_roots: list[Path] = field(default_factory=agent_read_roots)  # extra READ-only locations
+    read_deny: list[str] = field(default_factory=list)  # globs of paths reads may never open (credentials, /proc memory, devices)
     extra_roots: list[Path] = field(default_factory=list)  # trusted dirs outside the root (read + write), from the approval policy
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
 
-    def resolve_readable(self, p: str) -> Path:
-        """Like ``resolve`` but also accepts files inside ``read_roots`` (the agent's own skills)."""
+    @staticmethod
+    def _read_denied(raw: Path, real: Path, patterns: list[str]) -> Optional[str]:
+        """Which read-deny glob blocks ``raw``/``real`` (None: it may be read). Both forms are
+        checked: ``real`` has symlinks resolved, ``raw`` keeps them - a home directory that is
+        itself a symlink would otherwise defeat ``~/.ssh``-style patterns."""
+        home = Path.home().as_posix()
+        names: list[str] = []
+        for c in (real, raw):
+            s = c.as_posix()
+            names.append(s)
+            if s.startswith(home + "/"):
+                names.append("~/" + s[len(home) + 1 :])
+        names.append(real.name)
+        for g in patterns:
+            if any(fnmatch.fnmatch(n, g) for n in names):
+                return g
+            base = g.rstrip("/")
+            if base.endswith("/*"):
+                base = base[:-2]
+            elif base.endswith("/**"):
+                base = base[:-3]
+            # a pattern naming a directory denies that directory and everything under it
+            if base and any(n == base or n.startswith(base + "/") for n in names):
+                return g
+        return None
+
+    def resolve_readonly(self, p: str) -> Path:
+        """Resolve a READ path. Reads are unrestricted - any location on disk may be read
+        without asking (reading changes nothing) - except the deny list (credentials,
+        process memory, devices) and special files (a FIFO would block, devices are
+        meaningless). Writes still go through ``resolve`` and stay path-restricted."""
         path = Path(p).expanduser()
-        if path.is_absolute():
-            real = path.resolve()
-            for r in self.read_roots:
-                r = Path(r).resolve()
-                if real == r or r in real.parents:
-                    return real
-        return self.resolve(p)
+        # Windows named pipes (\\.\pipe\...): a read would block forever. Checked before
+        # resolution because resolve() collapses the "//./" prefix of the posix form.
+        if _IS_WIN:
+            s = path.as_posix().lower()
+            # pathlib strips the "." component, so \\.\pipe\... may arrive as //pipe/...
+            if s.startswith("//./pipe/") or s.startswith("//pipe/") or s.startswith("//??/pipe/"):
+                raise ToolError(f"'{p}' is a Windows named pipe; it cannot be read as a file")
+        if not path.is_absolute():
+            path = self.root / path
+        raw = Path(os.path.abspath(path))  # symlinks kept
+        real = path.resolve()  # symlinks resolved
+        g = self._read_denied(raw, real, self.read_deny)
+        if g:
+            raise ToolError(f"reading '{real}' is not allowed (matches read-deny pattern '{g}')")
+        if _IS_WIN and _WIN_RESERVED.match(real.name):
+            raise ToolError(f"'{real}' is a Windows reserved device name; it cannot be read as a file")
+        try:
+            mode = real.lstat().st_mode
+        except OSError:
+            return real  # does not exist: let the tool report that
+        for flag, what in (
+            (stat.S_ISFIFO, "fifo"),
+            (stat.S_ISCHR, "character device"),
+            (stat.S_ISBLK, "block device"),
+            (stat.S_ISSOCK, "socket"),
+        ):
+            if flag(mode):
+                raise ToolError(f"'{real}' is a {what}; it cannot be read as a file")
+        return real
 
     def resolve(self, p: str) -> Path:
         """Resolve ``p`` (relative to root or absolute) and refuse to leave the root / trusted dirs."""

@@ -1,6 +1,8 @@
 # Approval policy for the coding agent.
 #
 # Decision order:  deny  >  allow  >  trusted paths  >  default (ask the user).
+# Reads are NOT governed by this file: read_file / list_dir / find_files / grep_search may
+# open any path on disk without asking (reading changes nothing), except [paths].read_deny.
 # Rules for commands are token prefixes: "cmake --build" matches "cmake --build build -j8".
 # Compound commands (&&, ||, ;, |) are split; EVERY part must be allowed.
 # Commands using $(...), backticks or heredocs always ask.
@@ -23,6 +25,12 @@ trusted = ["/tmp",
     "/home/xiping/mygitee/my_coder_agent/agent_cpp/",
     "/home/xiping/mygitee/my_coder_agent/agent_ts_gui"
     ]         # directories besides the project root; add your own, e.g. "~/scratch"
+read_deny = []  # globs of paths READ tools may never open; empty = built-in defaults
+                # (credentials: ~/.ssh, ~/.aws, ~/.gnupg, ~/.docker, *.pem, *.key, .env*,
+                #  .netrc, .npmrc ..., browser stores "Login Data"/"logins.json"/"key4.db";
+                #  Linux: /proc/*/mem, /proc/*/environ*, /dev/*;
+                #  Windows: named pipes \\.\pipe\* and reserved names NUL/CON/COM1... are
+                #  also refused). A non-empty list here REPLACES the built-in defaults.
 
 [commands]
 default = "ask"            # ask | deny

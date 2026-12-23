@@ -119,6 +119,7 @@ class Engine:
                 snapshots=self.session.snapshots,
                 max_output_chars=self.config.context.tool_output_max_chars,
                 extra_roots=self.policy.extra_roots,
+                read_deny=self.policy.read_deny_patterns(),
             )
             agent = Agent(
                 "main", provider, registry, tool_ctx, self.policy, self.approver,

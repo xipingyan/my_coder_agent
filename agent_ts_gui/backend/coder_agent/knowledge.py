@@ -86,7 +86,7 @@ class Skill:
         try:
             return self.path.relative_to(Path(root).resolve()).as_posix()
         except ValueError:
-            return str(self.path)  # outside the project: readable through read_file (see agent_read_roots)
+            return str(self.path)  # outside the project: read_file can open any absolute path
 
 
 def load_skills(root: Path) -> dict[str, Skill]:

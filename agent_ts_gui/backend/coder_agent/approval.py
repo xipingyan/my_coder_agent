@@ -211,6 +211,24 @@ DEFAULT_CONFIRM = [
     "git branch -D", "git remote", "git clone", "git fetch", "git pull",
 ]
 _DESTRUCTIVE = {"rm", "rmdir", "mv", "unlink", "shred", "truncate"}
+# Reads are unrestricted (reading changes nothing), except these: credential material,
+# process/kernel memory and devices. Globs match the absolute path, its ~/-relative form
+# and its basename; a pattern naming a directory denies that directory and everything
+# under it. ``[paths].read_deny`` in the policy files replaces this list.
+DEFAULT_READ_DENY = [
+    "~/.ssh", "~/.aws", "~/.gnupg", "~/.kube", "~/.docker",
+    "*.pem", "*.key", "*.p12", "*.pfx",
+    ".env", ".env.*",
+    ".netrc", ".pgpass", ".git-credentials", ".npmrc", ".pypirc",
+    # browser / password-store credential files (all platforms; matched by basename:
+    # Chrome/Edge "Login Data", Firefox "logins.json"+"key4.db", psql "pgpass.conf")
+    "Login Data", "logins.json", "key4.db", "pgpass.conf",
+    # Linux process memory and devices
+    "/proc/*/mem", "/proc/*/environ*", "/proc/*/task/*/mem", "/proc/*/fd/*", "/proc/kcore",
+    "/dev/*",
+]
+# Windows named pipes (\\.\pipe\...) are refused in ToolContext.resolve_readonly before
+# resolution (a glob here could not match: resolve() collapses the "//./" prefix).
 _SAFE_DEVICES = {"/dev/null", "/dev/stdout", "/dev/stderr"}
 _DYNAMIC = re.compile(r"\$[\w{(]")
 _URL = re.compile(r"\w+://|\w+@[\w.-]+:")
@@ -334,6 +352,14 @@ class ApprovalPolicy:
 
     def _within(self, p: Path) -> bool:
         return any(p == r or r in p.parents for r in self.trusted_roots())
+
+    def read_deny_patterns(self) -> list[str]:
+        """Globs of paths that READ tools may never open (credentials, process memory, devices).
+        ``[paths].read_deny`` in the policy files replaces the built-in list; empty means default."""
+        v = self._paths_cfg().get("read_deny")
+        if isinstance(v, list) and v:
+            return [str(x) for x in v]
+        return list(DEFAULT_READ_DENY)
 
     def _protected(self, p: Path) -> bool:
         """The policy files themselves: editing them would let the agent grant itself rights."""

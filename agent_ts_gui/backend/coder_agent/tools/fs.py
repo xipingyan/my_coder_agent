@@ -13,6 +13,7 @@ from .base import Tool, ToolContext, ToolError
 IGNORED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".agent", ".idea", ".vscode", ".cache"}
 MAX_READ_LINES = 500
 MAX_FILE_BYTES = 2_000_000
+MAX_READ_BYTES = 64 * 1024 * 1024  # above this, reading the whole file into memory is pointless
 
 
 def _walk(root: Path):
@@ -25,6 +26,9 @@ def _walk(root: Path):
 def _read_text(path: Path) -> str:
     if not path.is_file():
         raise ToolError(f"file not found: {path.name}")
+    size = path.stat().st_size
+    if size > MAX_READ_BYTES:
+        raise ToolError(f"file is {size} bytes (> {MAX_READ_BYTES}); use run_command with tail/head/sed to inspect it")
     data = path.read_bytes()
     if b"\x00" in data[:4096]:
         raise ToolError("binary file")
@@ -33,7 +37,7 @@ def _read_text(path: Path) -> str:
 
 # ---------------------------------------------------------------- read_file
 def read_file(ctx: ToolContext, a: dict) -> str:
-    path = ctx.resolve_readable(a["path"])
+    path = ctx.resolve_readonly(a["path"])
     lines = _read_text(path).splitlines()
     total = len(lines)
     start = max(1, a.get("start_line", 1))
@@ -50,7 +54,7 @@ def read_file(ctx: ToolContext, a: dict) -> str:
 
 # ----------------------------------------------------------------- list_dir
 def list_dir(ctx: ToolContext, a: dict) -> str:
-    base = ctx.resolve_readable(a.get("path", "."))
+    base = ctx.resolve_readonly(a.get("path", "."))
     if not base.is_dir():
         raise ToolError(f"not a directory: {a.get('path', '.')}")
     depth = max(1, min(a.get("depth", 1), 4))
@@ -74,7 +78,7 @@ def list_dir(ctx: ToolContext, a: dict) -> str:
 # ---------------------------------------------------------------- find_files
 def find_files(ctx: ToolContext, a: dict) -> str:
     pat = a["pattern"]
-    base = ctx.resolve(a.get("path", "."))
+    base = ctx.resolve_readonly(a.get("path", "."))
     hits = []
     for f in _walk(base):
         rel = ctx.rel(f)
@@ -88,7 +92,7 @@ def find_files(ctx: ToolContext, a: dict) -> str:
 # --------------------------------------------------------------- grep_search
 def grep_search(ctx: ToolContext, a: dict) -> str:
     pattern = a["pattern"]
-    base = ctx.resolve(a.get("path", "."))
+    base = ctx.resolve_readonly(a.get("path", "."))
     flags = 0 if a.get("case_sensitive", False) else re.IGNORECASE
     try:
         rx = re.compile(pattern if a.get("is_regex", False) else re.escape(pattern), flags)
@@ -206,6 +210,10 @@ def apply_patch_preview(ctx: ToolContext, a: dict) -> str:
 
 def fs_tools() -> list[Tool]:
     P = "path relative to the project root (absolute paths are accepted only inside trusted dirs such as /tmp)"
+    P_READ = (
+        "path relative to the project root; absolute paths anywhere on disk are allowed for reads "
+        "(credential files, /proc memory and devices are denied)"
+    )
     return [
         Tool(
             "read_file",
@@ -214,7 +222,7 @@ def fs_tools() -> list[Tool]:
             {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": P},
+                    "path": {"type": "string", "description": P_READ},
                     "start_line": {"type": "integer", "description": "1-based first line"},
                     "end_line": {"type": "integer", "description": "1-based last line (inclusive)"},
                 },
@@ -228,7 +236,7 @@ def fs_tools() -> list[Tool]:
             {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": P},
+                    "path": {"type": "string", "description": P_READ},
                     "depth": {"type": "integer", "description": "levels to descend, 1-4"},
                 },
             },
@@ -241,7 +249,7 @@ def fs_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string"},
-                    "path": {"type": "string", "description": "directory to search in"},
+                    "path": {"type": "string", "description": "directory to search in (absolute paths allowed for reads)"},
                 },
                 "required": ["pattern"],
             },
@@ -254,7 +262,7 @@ def fs_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string"},
-                    "path": {"type": "string", "description": "file or directory"},
+                    "path": {"type": "string", "description": "file or directory (absolute paths allowed for reads)"},
                     "glob": {"type": "string", "description": "only files matching, e.g. '*.hpp'"},
                     "is_regex": {"type": "boolean"},
                     "case_sensitive": {"type": "boolean"},
