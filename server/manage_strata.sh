@@ -6,10 +6,11 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 STRATA_DIR="${STRATA_DIR:-${SCRIPT_DIR}/Strata}"
 
 FAMILY="qwen4-35b-a3b"
-MODEL="UD-IQ3_XXS"
-CONTEXT="128k"             # 可选: 64k / 128k / 256k
+#MODEL="UD-IQ3_XXS"
+MODEL="UD-Q4_K_XL"
+CONTEXT="256k"             # 可选: 64k / 128k / 256k
 PORT="8090"
-VISION="off"               # 纯文本/写代码关闭视觉，省显存
+VISION="on"               # 纯文本/写代码关闭视觉，省显存
 NO_API_KEY="true"          # true: 无需 API Key，方便本地 Agent 直连；false: 启用鉴权
 
 # 临时路径配置
@@ -136,14 +137,14 @@ is_running() {
 
 wait_for_server() {
     echo "[+] 等待 Strata API 服务就绪（首次加载模型可能需要 1~3 分钟）..."
-    for i in $(seq 1 180); do
+    for i in $(seq 1 600); do
         if is_running; then
             echo "[✓] Strata API 服务就绪！"
             return 0
         fi
         sleep 1
     done
-    echo "[!] 错误：服务未能在 180 秒内响应，请检查日志: $LOG_FILE 或运行: $0 log"
+    echo "[!] 错误：服务未能在 600 秒内响应，请检查日志: $LOG_FILE 或运行: $0 log"
     return 1
 }
 

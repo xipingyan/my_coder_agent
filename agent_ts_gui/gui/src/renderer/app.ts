@@ -142,10 +142,23 @@ function mdToHtml(text: string): string {
   return marked.parse(esc(String(text))) as string;
 }
 
+// ------------------------------------------------- streaming render coalescing
+// Streaming markdown blocks re-render on every append. During a fast token
+// stream that re-parsed the whole accumulated reply per delta (marked +
+// highlight.js + innerHTML + forced layout), which saturated the renderer
+// main thread - the terminal and every other pane froze while the agent ran.
+// Re-renders are coalesced to at most one per MD_RENDER_MS; flushMd() forces
+// pending renders (turn end), dropMd() cancels them (views reset).
+const MD_RENDER_MS = 100;
+const pendingMd = new Set<{ flush: () => void; cancel: () => void }>();
+function flushMd() { for (const p of [...pendingMd]) p.flush(); }
+function dropMd() { for (const p of [...pendingMd]) p.cancel(); pendingMd.clear(); }
+
 // log panes: append-only, stick to the bottom while the user is at the bottom
 class Pane {
   el: HTMLElement;
-  constructor(el: HTMLElement) { this.el = el; }
+  maxChildren: number; // 0 = unlimited; above this the oldest lines are trimmed
+  constructor(el: HTMLElement, maxChildren = 0) { this.el = el; this.maxChildren = maxChildren; }
   clear() { this.el.textContent = ""; }
   write(text: string, cls = "", mono = false) {
     const atBottom = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 8;
@@ -154,6 +167,13 @@ class Pane {
     if (mono) span.classList.add("m");
     span.textContent = text;
     this.el.appendChild(span);
+    // bounded DOM: a long turn must not grow the pane without limit -
+    // thousands of spans make every append slower and leak memory
+    if (this.maxChildren && this.el.childElementCount > this.maxChildren) {
+      const keep = Math.floor(this.maxChildren * 0.75);
+      let excess = this.el.childElementCount - keep;
+      while (excess-- > 0 && this.el.firstChild) this.el.removeChild(this.el.firstChild);
+    }
     if (this.el === chat.el) pinChatBottom();
     else if (atBottom) this.el.scrollTop = this.el.scrollHeight;
   }
@@ -161,16 +181,25 @@ class Pane {
     this.write(text + "\n", cls, mono);
   }
   // A markdown block: a <div class="md"> that is re-rendered from the
-  // accumulated raw text on every append (used for streaming replies).
+  // accumulated raw text on append (used for streaming replies). The first
+  // paint is synchronous; later appends are coalesced (see pendingMd) so a
+  // token flood cannot block the renderer main thread.
   mdBlock(): { append: (text: string) => void; el: HTMLElement } {
     const div = document.createElement("div");
     div.className = "md";
     let acc = "";
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const render = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      pendingMd.delete(entry);
       div.innerHTML = mdToHtml(acc);
       if (this.el === chat.el) pinChatBottom();
       else if (this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 8)
         this.el.scrollTop = this.el.scrollHeight;
+    };
+    const entry = {
+      flush: render,
+      cancel: () => { if (timer !== null) clearTimeout(timer); timer = null; pendingMd.delete(entry); },
     };
     this.el.appendChild(div);
     render();
@@ -188,7 +217,13 @@ class Pane {
       window.api?.openExternal(href);
     });
     return {
-      append: (text: string) => { acc += text; render(); },
+      append: (text: string) => {
+        acc += text;
+        if (timer === null) {
+          timer = setTimeout(render, MD_RENDER_MS);
+          pendingMd.add(entry);
+        }
+      },
       el: div,
     };
   }
@@ -221,10 +256,12 @@ function pinChatBottom() {
   });
   chat.el.addEventListener("scroll", () => { if (gap() < 8) chatPinned = true; });
 }
-const activity = new Pane($("tab-activity"));
-const thinking = new Pane($("tab-thinking"));
-const commands = new Pane($("tab-commands"));
-const docs = new Pane($("tab-docs"));
+// log panes are bounded: a build or a long turn streams thousands of lines,
+// unbounded DOM would slow every append down and grow memory without limit
+const activity = new Pane($("tab-activity"), 4000);
+const thinking = new Pane($("tab-thinking"), 4000);
+const commands = new Pane($("tab-commands"), 4000);
+const docs = new Pane($("tab-docs"), 4000);
 const planView = $("tab-plan");
 
 // ------------------------------------------------------------------- state
@@ -490,6 +527,7 @@ async function openProject(root: string, sessionId: string | null = null) {
 }
 
 function resetViews() {
+  dropMd(); // cancel pending markdown renders: their blocks are about to be cleared
   chat.clear(); activity.clear(); thinking.clear(); docs.clear();
   planView.innerHTML = "";
   S.planDict = null;
@@ -1935,6 +1973,7 @@ function onEvent(ev: AgentEvent) {
     const who = d.auto ? "auto" : "user";
     log(ev, `${d.allow ? "allowed" : "denied"} by ${who}: ${d.reason ?? ""}`, d.allow ? "c-ok" : "c-warn");
   } else if (k === "llm_done") {
+    flushMd(); // the streamed reply is complete: render any coalesced delta now
     const u = d.usage ?? {};
     const el = d.elapsed ?? 0;
     const ttft = d.ttft;
@@ -1953,6 +1992,7 @@ function onEvent(ev: AgentEvent) {
     chat.line(`\n[${k}] ${d.text ?? ""}`, k === "error" ? "c-error" : "c-warn");
     log(ev, d.text ?? "", k === "error" ? "c-error" : "c-warn");
   } else if (k === "turn_finished") {
+    flushMd(); // never leave a coalesced markdown delta unrendered
     chat.line(`\n-- ${d.status} --`, "c-muted");
     log(ev, d.status);
     setBusy(false);

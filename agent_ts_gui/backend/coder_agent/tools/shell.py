@@ -95,6 +95,20 @@ def run_command(ctx: ToolContext, a: dict) -> str:
     deadline = time.monotonic() + timeout
     status = ""
     done = False
+    # command_output is coalesced: a build emits thousands of lines, and one
+    # event per line floods the WebSocket / IPC / renderer and freezes the GUI
+    # (terminal included). Lines are batched into ~100ms chunks instead; the
+    # text content and the event order are unchanged.
+    buf: list[str] = []
+    last_emit = time.monotonic()
+
+    def flush_buf() -> None:
+        nonlocal last_emit
+        if buf:
+            ctx.emit("command_output", {"text": "".join(buf)})
+            buf.clear()
+            last_emit = time.monotonic()
+
     while not done:
         if ctx.cancel.is_set():
             _kill(proc)
@@ -107,12 +121,17 @@ def run_command(ctx: ToolContext, a: dict) -> str:
         try:
             line = q.get(timeout=0.2)
         except queue.Empty:
+            # output paused (e.g. a long compile step): still flush the batch
+            flush_buf()
             continue
         if line is None:
             done = True
         else:
             chunks.append(line)
-            ctx.emit("command_output", {"text": line})
+            buf.append(line)
+            if len(buf) >= 200 or time.monotonic() - last_emit >= 0.1:
+                flush_buf()
+    flush_buf()  # also keeps ordering: the batch lands before tool_result
     # drain whatever is left after kill
     while True:
         try:
