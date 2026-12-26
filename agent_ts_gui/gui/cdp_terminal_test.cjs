@@ -55,17 +55,20 @@ const app = spawnApp({});
   }
   await wait(800);
 
-  // The prominent toolbar shortcut must actually be visible and clickable.
-  const shortcutVisible = await get(`(() => {
-    const el = document.getElementById('terminal-btn'), r = el.getBoundingClientRect();
+  // The Terminal tab (right of the Prompt tab) is the only entry point now that
+  // the duplicate toolbar button is gone: it must be visible and clickable, and
+  // the toolbar must no longer carry its own Terminal button.
+  const tabVisible = await get(`(() => {
+    const el = document.querySelector('#input-tabs .tab[data-inputtab="terminal"]'), r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
   })()`);
-  if (!shortcutVisible) throw new Error("terminal shortcut is not visible");
+  if (!tabVisible) throw new Error("terminal tab is not visible");
+  if (await get("!!document.getElementById('terminal-btn')")) throw new Error("toolbar still has a Terminal button");
 
   // A backend failure must be visible and retryable rather than a blank pane.
   await get(`window.__terminalEvents = []; window.api.onEvent(ev => { if (ev.event.startsWith('term_')) window.__terminalEvents.push(ev); });`);
   await get(`window.__sendHook = (method) => { if (method === 'term_shells') throw new Error('test terminal failure'); }`);
-  await get("document.getElementById('terminal-btn').click()");
+  await get(`document.querySelector('#input-tabs .tab[data-inputtab="terminal"]').click()`);
   let errorShown = false;
   for (let i = 0; i < 50; i++) {
     errorShown = await get("!document.getElementById('term-retry-btn').classList.contains('hidden') && document.getElementById('term-status').textContent.includes('test terminal failure')");

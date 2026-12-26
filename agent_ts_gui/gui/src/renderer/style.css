@@ -314,6 +314,20 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 #chat .md a { color: var(--accent); text-decoration: none; }
 #chat .md a:hover { text-decoration: underline; }
 #chat .md hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+/* user prompts: rendered exactly as typed (no markdown), so #chat's pre-wrap
+   applies - newlines, indentation and literal '#'/'*' are preserved */
+#chat .user-msg { white-space: pre-wrap; word-break: break-word; margin: 2px 0 6px; }
+/* resend icon at the end of each prompt: rewinds to that turn (discarding it
+   and everything after it) and runs the same prompt again */
+#chat .msg-resend {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 18px; padding: 0; margin-left: 6px;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--panel); color: var(--text-soft);
+  font-size: 13px; line-height: 1; vertical-align: -3px;
+}
+#chat .msg-resend:not(:disabled):hover { color: var(--text); background: var(--hover-strong); }
+#chat .msg-resend:disabled { color: var(--text-faint); background: transparent; }
 /* run_command blocks: command rendered like a code fence, result in its own
    pane; <details> collapses long commands / long output */
 #chat .tool {

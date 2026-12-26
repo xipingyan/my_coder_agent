@@ -456,9 +456,12 @@ async function compactContext() {
 function setBusy(busy: boolean) {
   S.busy = busy;
   ($("send-btn") as HTMLButtonElement).disabled = busy;
-  ($("resend-btn") as HTMLButtonElement).disabled = busy;
   ($("stop-btn") as HTMLButtonElement).disabled = !busy;
   ($("input") as HTMLTextAreaElement).readOnly = busy;
+  // the per-prompt resend icons are created while the chat is (re)rendered, so
+  // their enabled state is refreshed here rather than only at creation time
+  document.querySelectorAll<HTMLButtonElement>("#chat .msg-resend")
+    .forEach((b) => { b.disabled = busy; });
   updateCompactBtn();
 }
 
@@ -657,9 +660,35 @@ function chatResult(ok: boolean, text: string, id?: string) {
 }
 
 
-function renderTurn(t: { prompt: string; task_type: string; messages: any[]; status: string; created?: number; skill?: string }) {
+// A user prompt in the chat: shown EXACTLY as typed - no markdown parsing, so
+// single newlines, indentation, '#' and '*' stay literal (#chat is pre-wrap).
+// A resend icon follows the text: clicking it rewinds to this turn (this turn
+// and everything after it are discarded) and runs the same prompt again.
+const RESEND_ICON = "↻";
+
+function chatUserPrompt(prompt: string, turnId: string, taskType: string) {
+  const div = document.createElement("div");
+  div.className = "user-msg";
+  div.textContent = prompt;
+  if (turnId) {
+    const btn = document.createElement("button");
+    btn.className = "msg-resend";
+    btn.textContent = RESEND_ICON;
+    btn.title = "Re-send from here: discard this turn and everything after it, then run this prompt again";
+    btn.disabled = S.busy;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void resendTurn(turnId, prompt, taskType);
+    });
+    div.appendChild(btn);
+  }
+  chat.el.appendChild(div);
+  pinChatBottom();
+}
+
+function renderTurn(t: { id?: string; prompt: string; task_type: string; messages: any[]; status: string; created?: number; skill?: string }) {
   chat.line(`\nYou  [${t.task_type}]${t.skill ? `  ⚡ ${t.skill}` : ""}${t.created ? "  " + stampOf(t.created) : ""}`, "c-user");
-  chat.mdBlock().append(t.prompt);
+  chatUserPrompt(t.prompt, t.id ?? "", t.task_type);
   for (const m of t.messages) {
     if (m.role === "assistant") {
       if (m.content) {
@@ -1850,23 +1879,21 @@ function send() {
   }
 }
 
-// Re-send the last prompt: rewind to it (discarding it and later turns),
+// Re-send from a given turn (the ↻ icon on that prompt): rewind to it, which
+// discards it and every later turn and restores the files those turns changed,
 // then submit the same prompt again.
-async function resend() {
+async function resendTurn(turnId: string, prompt: string, taskType: string) {
   if (S.busy || !S.root) return;
-  const turns = await call("session_turns");
-  if (turns && turns.__error) { chat.line(`\n[error] ${turns.__error}`, "c-error"); return; }
-  const active = (turns.turns ?? []).filter((t: any) => t.active);
-  const last = active[active.length - 1];
-  if (!last) { chat.line("\n[nothing to re-send: no turns yet]", "c-warn"); return; }
-  const info = await impactText(last.id);
+  const info = await impactText(turnId);
   if (info.startsWith("RuntimeError") || info.startsWith("turn not on")) { chat.line(`\n[error] ${info}`, "c-error"); return; }
-  const ok = await confirmModal("Re-send last prompt", `Rewind to the last prompt and send it again:\n\n"${last.prompt}"\n\n${info}\n\nContinue?`);
+  const ok = await confirmModal("Re-send from here",
+    `Rewind to this prompt and run it again. This turn and everything after it will be discarded:\n\n` +
+    `"${short(prompt, 500)}"\n\n${info}\n\nContinue?`);
   if (!ok) return;
-  const wasPlan = last.task_type === "plan";
+  const wasPlan = taskType === "plan";
   const r = await call("edit_and_resubmit", {
-    turn_id: last.id, prompt: last.prompt,
-    task_type: wasPlan ? null : (last.task_type || null),
+    turn_id: turnId, prompt,
+    task_type: wasPlan ? null : (taskType || null),
     keep_branch: false, plan_mode: wasPlan,
   });
   if (r && r.__error) { chat.line(`\n[error] ${r.__error}`, "c-error"); return; }
@@ -1920,7 +1947,7 @@ function onEvent(ev: AgentEvent) {
     thinking.clear();
     S.thinkChars = 0;
     chat.line(`\nYou  [${d.task_type}]${d.skill ? `  ⚡ ${d.skill}` : ""}  ${stampOf(ev.ts)}`, "c-user");
-    chat.mdBlock().append(d.prompt);
+    chatUserPrompt(d.prompt ?? "", d.turn_id ?? "", d.task_type ?? "");
     // show attached images (names only: the data URLs live in the turn's
     // messages; fetch them from the saved turn's user message for display)
     if ((d.images ?? []).length) void renderTurnImages();
@@ -2431,9 +2458,6 @@ window.addEventListener("resize", hideTermCtxMenu);
 
 $("term-new-btn").addEventListener("click", () => void openTerminal());
 $("term-retry-btn").addEventListener("click", () => void openTerminal());
-$("terminal-btn").addEventListener("click", () => {
-  (document.querySelector('#input-tabs .tab[data-inputtab="terminal"]') as HTMLButtonElement).click();
-});
 
 const termResizeObserver = new ResizeObserver(() => {
   fitActiveTerminal();
@@ -2706,7 +2730,6 @@ inputEl.addEventListener("drop", async (e) => {
 
 // ------------------------------------------------------------------ wiring
 $("send-btn").addEventListener("click", send);
-$("resend-btn").addEventListener("click", resend);
 $("input").addEventListener("keydown", (e) => {
   // ignore Enter while an IME (e.g. Chinese pinyin) composition is in progress
   if (e.isComposing || e.keyCode === 229) return;

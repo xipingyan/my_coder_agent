@@ -32,6 +32,7 @@ const SUITES = {
   guisettings: "cdp_gui_settings_test.cjs",
   combobox: "cdp_combobox_test.cjs",
   md: "cdp_md_test.cjs",
+  resend: "cdp_resend_test.cjs",
   skill: "cdp_skill_test.cjs",
   debug: "cdp_debug_test.cjs",
   restart_close: "cdp_restart_close_test.cjs",

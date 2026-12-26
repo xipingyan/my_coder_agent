@@ -67,18 +67,23 @@ const check = (name, ok, extra = "") => {
   check("seeded session opened", seeded);
   await wait(800);
 
-  // 1) replay: user prompt rendered as markdown
+  // 1) replay: the user prompt keeps its ORIGINAL format - raw text, no
+  //    markdown parsing (so no h1/strong from '#'/'**') and newlines preserved
   let replay = false;
   for (let i = 0; i < 20; i++) {
     replay = !!(await evalJs(`(() => {
-      const chat = document.getElementById('chat');
-      return chat.querySelector('.md h1') && chat.querySelector('.md h1').textContent === 'Prompt Title'
-        && chat.querySelector('.md strong') && chat.querySelector('.md strong').textContent === 'bold word';
+      const m = document.querySelector('#chat .user-msg');
+      if (!m) return false;
+      return m.textContent.includes('# Prompt Title')
+        && m.textContent.includes('**bold word**')
+        && m.textContent.includes('\\nplain code\\n')
+        && getComputedStyle(m).whiteSpace === 'pre-wrap'
+        && !m.querySelector('h1, strong, pre');
     })()`));
     if (replay) break;
     await wait(300);
   }
-  check("replayed prompt: h1 + strong rendered", replay);
+  check("replayed prompt: original format kept (raw, pre-wrap)", replay);
 
   // 2) replay: assistant content rendered (table + highlighted code)
   let assistant = false;
@@ -99,11 +104,14 @@ const check = (name, ok, extra = "") => {
   check("script tag shown as text", (await evalJs(`document.getElementById('chat').textContent.includes('<script>')`)));
   check("no script element in chat", !!(await evalJs(`!document.getElementById('chat').querySelector('script')`)));
 
-  // 4) live streaming: feed events directly (no backend turn needed)
+  // 4) live streaming: feed events directly (no backend turn needed). The
+  //    heading goes into the assistant reply (user prompts stay raw text).
   await evalJs(`(() => {
     window.__mdOpenRequests = [];
     window.__onEvent({ event: 'turn_started', agent_id: 'main', ts: Date.now()/1000,
-      data: { prompt: '# Live Prompt' } });
+      data: { prompt: 'Live Prompt\\nsecond  line' } });
+    window.__onEvent({ event: 'content_delta', agent_id: 'main', ts: Date.now()/1000,
+      data: { text: '# Live Heading\\n\\n' } });
     window.__onEvent({ event: 'content_delta', agent_id: 'main', ts: Date.now()/1000,
       data: { text: '**par' } });
     window.__onEvent({ event: 'content_delta', agent_id: 'main', ts: Date.now()/1000,
@@ -117,7 +125,7 @@ const check = (name, ok, extra = "") => {
   for (let i = 0; i < 20; i++) {
     live = !!(await evalJs(`(() => {
       const chat = document.getElementById('chat');
-      const h = Array.from(chat.querySelectorAll('.md h1')).find(e => e.textContent === 'Live Prompt');
+      const h = Array.from(chat.querySelectorAll('.md h1')).find(e => e.textContent === 'Live Heading');
       const s = Array.from(chat.querySelectorAll('.md strong')).find(e => e.textContent === 'partial bold');
       return h && s;
     })()`));
@@ -125,6 +133,14 @@ const check = (name, ok, extra = "") => {
     await wait(300);
   }
   check("streaming: h1 + split-bold rendered", live);
+
+  // 4a) the live user prompt keeps the format it was typed in: raw text,
+  //     newline + double space preserved, no markdown elements
+  check("live prompt keeps original format", !!(await evalJs(`(() => {
+    const m = Array.from(document.querySelectorAll('#chat .user-msg')).find(e => e.textContent.includes('Live Prompt'));
+    return m && m.textContent.includes('Live Prompt\\nsecond  line')
+      && getComputedStyle(m).whiteSpace === 'pre-wrap' && !m.querySelector('h1, strong');
+  })()`)));
 
   // 4b) link in markdown opens via external browser, not in the app window
   await evalJs(`(() => {
