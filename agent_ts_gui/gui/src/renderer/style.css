@@ -404,19 +404,10 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   overflow: hidden;
 }
 #input-tabs > .tab { flex: none; }
-#term-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end; /* keep + flush to the right edge */
-  flex: 1 1 0;
-  gap: 6px;
-  padding-right: 4px;
-  min-width: 0;
-}
 #term-tabs {
   display: flex;
   align-items: center;
-  flex: 1 1 auto; /* tabs eat the leftover space so the buttons stay right-aligned */
+  flex: 0 1 auto; /* shrink (scroll) before the + button gets squeezed out */
   min-width: 0;
   gap: 4px;
   overflow-x: auto;
@@ -450,16 +441,11 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
   opacity: 1;
   background: var(--close-hover);
 }
-#term-shell-select {
-  font-size: 11.5px;
-  padding: 1px 4px;
-  min-width: 0;
-  max-width: 120px;
-}
 #term-new-btn {
   padding: 1px 7px;
   font-size: 13px;
   line-height: 1.2;
+  margin-right: 4px;
 }
 /* terminal right-click context menu (copy/paste/select-all) */
 #term-ctxmenu {
@@ -608,31 +594,57 @@ button.wide { margin: 4px; width: calc(100% - 8px); }
 }
 .tree-err { padding: 4px 8px; color: var(--error); font-size: 11px; }
 
-/* ------------------------------------------------- diff view (mid pane) */
-#mid-tabs { display: flex; border-bottom: 1px solid var(--border); flex: none; }
-#diff-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); }
-#diff-toolbar {
+/* ------------------------------------------------- file editor (mid pane) */
+/* the bar's height is set by the always-present Chat .tab button (file tabs
+   are shorter: no top margin/border), so opening the first file can never
+   change the Chat/editor size - the user drags the splitters to adapt */
+#mid-tabs { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); flex: none; }
+#editor-tabs { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+#editor-tabs::-webkit-scrollbar { height: 3px; }
+/* one tab per open file; dirty tabs show a dot, hover turns it into a close x (VS Code style) */
+.etab {
+  display: flex; align-items: center; gap: 6px; flex: none; max-width: 220px;
+  border: none; border-right: 1px solid var(--border); border-bottom: none; border-radius: 0;
+  background: transparent; color: var(--text-soft); cursor: pointer;
+  padding: 4px 10px; font-size: 12px; white-space: nowrap;
+}
+.etab:hover { background: var(--hover); }
+.etab.active { background: var(--panel); color: var(--text); box-shadow: inset 0 2px 0 var(--accent, var(--tool)); }
+.etab .ename { overflow: hidden; text-overflow: ellipsis; }
+.etab .edot { display: none; color: var(--text-soft2); font-size: 10px; }
+.etab .eclose { display: none; color: var(--text-soft2); font-size: 13px; line-height: 1; padding: 0 1px; border-radius: 3px; }
+.etab .eclose:hover { background: var(--hover); color: var(--text); }
+.etab.dirty .ename { font-style: italic; }
+.etab.dirty .edot { display: inline; }
+.etab.dirty .eclose { display: none; }
+.etab.dirty:hover .edot { display: none; }
+.etab.dirty:hover .eclose { display: inline; }
+.etab:not(.dirty) .eclose { display: none; }
+.etab:not(.dirty):hover .eclose { display: inline; }
+#editor-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); }
+#editor-toolbar {
   display: flex; align-items: center; gap: 10px; flex: none;
-  padding: 4px 8px; border-bottom: 1px solid var(--row-border);
-  font-size: 12px;
+  padding: 4px 8px; border-bottom: 1px solid var(--row-border); font-size: 12px;
 }
-#diff-toolbar label { display: flex; align-items: center; gap: 4px; }
-#diff-toolbar select { max-width: 320px; }
-#diff-file-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#diff-body { flex: 1; min-height: 0; overflow: auto; background: var(--code-bg); padding: 4px 0; font-size: 12px; }
-.dline { display: flex; line-height: 1.45; }
-.dline .dno {
-  flex: none; width: 44px; text-align: right; padding-right: 8px;
-  color: var(--text-faint); user-select: none; border-right: 1px solid var(--row-border);
+#editor-toolbar button { padding: 1px 8px; font-size: 12px; }
+#editor-file-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#editor-status.dirty { color: var(--add); }
+#editor-body { flex: 1; min-height: 0; position: relative; }
+.editor-pane { position: absolute; inset: 0; display: flex; background: var(--code-bg); }
+.editor-gutter {
+  flex: none; width: 48px; overflow: hidden; text-align: right; user-select: none;
+  padding: 6px 8px 6px 0; color: var(--text-faint); font-size: 12px; line-height: 1.5;
+  border-right: 1px solid var(--row-border); background: var(--panel);
+  /* one number per line: without pre the \n separators collapse and several
+     numbers render per visual row, breaking alignment with the text area */
+  white-space: pre;
 }
-.dline .dtext { white-space: pre; padding-left: 8px; }
-.dline.same .dtext { color: var(--text-soft); }
-.dline.add { background: var(--msg-ok-bg); }
-.dline.add .dtext { color: var(--add); }
-.dline.del { background: var(--msg-err-bg); }
-.dline.del .dtext { color: var(--del); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--del) 50%, transparent); }
-.diff-note { padding: 6px 10px; color: var(--text-soft2); font-size: 11px; border-bottom: 1px solid var(--row-border); }
-.dplain { margin: 0; padding: 8px 10px; white-space: pre; font-size: 12px; line-height: 1.45; }
+.editor-ta {
+  flex: 1; min-width: 0; resize: none; border: none; outline: none;
+  background: var(--code-bg); color: var(--text);
+  padding: 6px 10px; font-size: 12px; line-height: 1.5; white-space: pre;
+  overflow-wrap: normal; overflow-x: auto; tab-size: 4;
+}
 
 /* spans */
 .c-user { color: var(--user); font-weight: bold; }

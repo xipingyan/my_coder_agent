@@ -521,12 +521,8 @@ async function openProject(root: string, sessionId: string | null = null) {
   await refreshSessionList();
   refreshContextEstimate();
   refreshServerInfo();
-  S_DIFF.selectedFile = null;
-  S_DIFF.selectedTurn = null;
-  $("diff-file-label").textContent = "";
-  $("diff-body").innerHTML = '<div class="muted">select a file in the Files tab</div>';
+  closeAllFileTabs();
   void refreshFileTree();
-  void refreshDiffTurns();
 }
 
 function resetViews() {
@@ -808,14 +804,9 @@ async function deleteSessions(ids: string[]) {
   }
 }
 
-// ------------------------------------------------- file tree + diff view
+// ------------------------------------------------- file tree (left pane)
 // Lazy tree of the project (VS Code explorer style): one level per click,
 // loaded through the file_tree RPC (works for local and remote backends).
-const S_DIFF = {
-  turns: [] as any[],
-  selectedTurn: null as string | null,
-  selectedFile: null as string | null,
-};
 
 async function loadTreeLevel(container: HTMLElement, relPath: string, depth: number) {
   const r = await call("file_tree", { path: relPath });
@@ -873,7 +864,7 @@ async function loadTreeLevel(container: HTMLElement, relPath: string, depth: num
       row.addEventListener("click", () => {
         for (const el of document.querySelectorAll(".tree-row.sel")) el.classList.remove("sel");
         row.classList.add("sel");
-        void showFileDiff(relPath ? relPath + "/" + e.name : e.name);
+        void openFileTab(relPath ? relPath + "/" + e.name : e.name);
       });
     }
   }
@@ -886,130 +877,235 @@ async function refreshFileTree() {
   await loadTreeLevel(root, "", 0);
 }
 
-// ------------------------------------------------- diff (line-level LCS)
-type DiffRow = { kind: "same" | "add" | "del"; oldNo: number | null; newNo: number | null; text: string };
+// ------------------------------------------------- file editor (mid pane)
+// Clicking a file in the Files tree opens it in an editable tab next to Chat
+// (VS Code style): a dirty tab shows a dot that turns into a close "x" on
+// hover; Ctrl+S saves the active file through the save_file RPC.
+type EditorFile = {
+  path: string;
+  saved: string; // content as last saved on disk
+  tabEl: HTMLElement;
+  paneEl: HTMLElement;
+  ta: HTMLTextAreaElement;
+  gutter: HTMLElement;
+  dirty: boolean;
+};
+const S_EDIT = {
+  files: new Map<string, EditorFile>(),
+  order: [] as string[],
+  active: null as string | null,
+};
 
-function diffLines(oldText: string, newText: string): DiffRow[] {
-  const a = oldText.split("\n");
-  const b = newText.split("\n");
-  // LCS on lines (guard against huge files: fall back to no-match rows)
-  if (a.length * b.length > 4_000_000) {
-    const rows: DiffRow[] = [];
-    a.forEach((t, i) => rows.push({ kind: "del", oldNo: i + 1, newNo: null, text: t }));
-    b.forEach((t, i) => rows.push({ kind: "add", oldNo: null, newNo: i + 1, text: t }));
-    return rows;
-  }
-  const n = a.length, m = b.length;
-  const dp: Uint32Array[] = [];
-  for (let i = 0; i <= n; i++) dp.push(new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+// path === null shows the Chat view; otherwise activates that file's pane
+function showMidView(path: string | null) {
+  const chatBtn = document.querySelector('#mid-tabs .tab[data-midtab="chat"]') as HTMLElement;
+  const isChat = path === null;
+  $("chat").classList.toggle("hidden", !isChat);
+  $("editor-view").classList.toggle("hidden", isChat);
+  chatBtn.classList.toggle("active", isChat);
+  if (isChat) {
+    S_EDIT.active = null;
+    for (const f of S_EDIT.files.values()) {
+      f.paneEl.classList.add("hidden");
+      f.tabEl.classList.remove("active");
     }
-  }
-  const rows: DiffRow[] = [];
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) { rows.push({ kind: "same", oldNo: i + 1, newNo: j + 1, text: a[i] }); i++; j++; }
-    else if (dp[i + 1][j] >= dp[i][j + 1]) { rows.push({ kind: "del", oldNo: i + 1, newNo: null, text: a[i] }); i++; }
-    else { rows.push({ kind: "add", oldNo: null, newNo: j + 1, text: b[j] }); j++; }
-  }
-  while (i < n) { rows.push({ kind: "del", oldNo: i + 1, newNo: null, text: a[i] }); i++; }
-  while (j < m) { rows.push({ kind: "add", oldNo: null, newNo: j + 1, text: b[j] }); j++; }
-  return rows;
-}
-
-function renderDiffRows(rows: DiffRow[]) {
-  const body = $("diff-body");
-  body.innerHTML = "";
-  const frag = document.createDocumentFragment();
-  for (const r of rows) {
-    const line = document.createElement("div");
-    line.className = "dline " + r.kind;
-    const noOld = document.createElement("span");
-    noOld.className = "dno";
-    noOld.textContent = r.oldNo ? String(r.oldNo) : "";
-    const noNew = document.createElement("span");
-    noNew.className = "dno";
-    noNew.textContent = r.newNo ? String(r.newNo) : "";
-    const txt = document.createElement("span");
-    txt.className = "dtext";
-    txt.textContent = r.text === "" ? " " : r.text;
-    line.append(noOld, noNew, txt);
-    frag.appendChild(line);
-  }
-  body.appendChild(frag);
-}
-
-async function showFileDiff(relPath: string) {
-  S_DIFF.selectedFile = relPath;
-  switchMidTab("diff");
-  $("diff-file-label").textContent = relPath;
-  const body = $("diff-body");
-  body.innerHTML = '<div class="muted">loading...</div>';
-  const cur = await call("file_content", { path: relPath });
-  if (cur && cur.__error) { body.innerHTML = `<div class="c-error">${esc(cur.__error)}</div>`; return; }
-  if (!S_DIFF.selectedTurn) {
-    // no turn modified any file yet: plain view of the current content
-    body.innerHTML = "";
-    const note = document.createElement("div");
-    note.className = "diff-note";
-    note.textContent = "no turn has modified this file yet - showing current content";
-    body.appendChild(note);
-    const pre = document.createElement("pre");
-    pre.className = "dplain";
-    pre.textContent = cur.content;
-    body.appendChild(pre);
     return;
   }
-  const orig = await call("turn_file_original", { turn_id: S_DIFF.selectedTurn, path: relPath });
-  if (orig && orig.__error) { body.innerHTML = `<div class="c-error">${esc(orig.__error)}</div>`; return; }
-  if (orig.original === null) {
-    // the selected turn did not modify this file: plain view
-    body.innerHTML = "";
-    const note = document.createElement("div");
-    note.className = "diff-note";
-    note.textContent = "not modified by the selected turn - showing current content";
-    body.appendChild(note);
-    const pre = document.createElement("pre");
-    pre.className = "dplain";
-    pre.textContent = cur.content;
-    body.appendChild(pre);
-    return;
+  const ef = S_EDIT.files.get(path);
+  if (!ef) return;
+  S_EDIT.active = path;
+  for (const f of S_EDIT.files.values()) {
+    f.paneEl.classList.toggle("hidden", f.path !== path);
+    f.tabEl.classList.toggle("active", f.path === path);
   }
-  renderDiffRows(diffLines(orig.original, cur.content));
+  $("editor-file-label").textContent = path;
+  updateGutter(ef);
+  updateEditorStatus(ef);
+  ef.ta.focus();
 }
 
-async function refreshDiffTurns() {
-  const sel = $("diff-turn-select") as HTMLSelectElement;
-  const r = await call("session_turns");
-  if (!r || r.__error) return;
-  S_DIFF.turns = r.turns;
-  const prev = S_DIFF.selectedTurn;
-  sel.innerHTML = "";
-  const withFiles = r.turns.filter((t: any) => (t.files_changed ?? []).length);
-  for (const t of withFiles) {
-    const opt = document.createElement("option");
-    opt.value = t.id;
-    opt.textContent = t.active ? `${t.index}. ${short(t.prompt, 40)}` : `(branch) ${short(t.prompt, 36)}`;
-    sel.appendChild(opt);
+function updateGutter(ef: EditorFile) {
+  const lines = ef.ta.value.split("\n").length;
+  if (ef.gutter.dataset.lines !== String(lines)) {
+    ef.gutter.dataset.lines = String(lines);
+    let s = "";
+    for (let i = 1; i <= lines; i++) s += i + "\n";
+    ef.gutter.textContent = s;
   }
-  if (!withFiles.length) {
-    sel.innerHTML = "<option>(no file changes yet)</option>";
-    S_DIFF.selectedTurn = null;
-    $("diff-body").innerHTML = '<div class="muted">no turn has modified any file yet</div>';
-    return;
-  }
-  const last = withFiles[withFiles.length - 1];
-  S_DIFF.selectedTurn = withFiles.some((t: any) => t.id === prev) ? prev : last.id;
-  sel.value = S_DIFF.selectedTurn!;
-  if (S_DIFF.selectedFile) void showFileDiff(S_DIFF.selectedFile);
+  ef.gutter.scrollTop = ef.ta.scrollTop;
 }
 
-function switchMidTab(name: string) {
-  const btn = document.querySelector(`#mid-tabs .tab[data-midtab="${name}"]`) as HTMLElement;
-  btn?.click();
+function updateEditorStatus(ef: EditorFile) {
+  const st = $("editor-status");
+  st.textContent = ef.dirty ? "modified - Ctrl+S to save" : "saved";
+  st.classList.toggle("dirty", ef.dirty);
 }
+
+function setDirty(ef: EditorFile) {
+  const dirty = ef.ta.value !== ef.saved;
+  if (dirty === ef.dirty) return;
+  ef.dirty = dirty;
+  ef.tabEl.classList.toggle("dirty", dirty);
+  ef.tabEl.title = dirty ? `${ef.path} (unsaved changes)` : ef.path;
+  if (S_EDIT.active === ef.path) updateEditorStatus(ef);
+}
+
+async function openFileTab(relPath: string) {
+  const existing = S_EDIT.files.get(relPath);
+  if (existing) { showMidView(relPath); return; }
+  const r = await call("file_content", { path: relPath });
+  if (!r || r.__error) {
+    chat.line(`[editor] cannot open ${relPath}: ${(r && r.__error) || "error"}`, "c-error");
+    return;
+  }
+  const tab = document.createElement("button");
+  tab.className = "tab etab";
+  tab.title = relPath;
+  const name = document.createElement("span");
+  name.className = "ename";
+  name.textContent = relPath.split("/").pop() ?? relPath;
+  const dot = document.createElement("span");
+  dot.className = "edot";
+  dot.textContent = "\u25cf"; // shown while dirty
+  const close = document.createElement("span");
+  close.className = "eclose";
+  close.textContent = "\u00d7"; // shown on hover (replaces the dot when dirty)
+  close.title = "Close this file";
+  tab.append(name, dot, close);
+  tab.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).classList.contains("eclose")) { void closeFileTab(relPath); return; }
+    showMidView(relPath);
+  });
+  tab.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation(); // the document-level handler would hide the menu right away
+    showMenu(e.clientX, e.clientY, [
+      { label: "Close", fn: () => void closeFileTab(relPath) },
+      { label: "Close all", fn: () => closeAllFilesInteractive() },
+    ]);
+  });
+  $("editor-tabs").appendChild(tab);
+
+  const pane = document.createElement("div");
+  pane.className = "editor-pane hidden";
+  const gutter = document.createElement("div");
+  gutter.className = "editor-gutter mono";
+  const ta = document.createElement("textarea");
+  ta.className = "editor-ta mono";
+  ta.spellcheck = false;
+  ta.value = r.content;
+  pane.append(gutter, ta);
+  $("editor-body").appendChild(pane);
+
+  const ef: EditorFile = { path: relPath, saved: r.content, tabEl: tab, paneEl: pane, ta, gutter, dirty: false };
+  S_EDIT.files.set(relPath, ef);
+  S_EDIT.order.push(relPath);
+  ta.addEventListener("input", () => { setDirty(ef); updateGutter(ef); });
+  ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
+  ta.addEventListener("keydown", (e) => {
+    // Tab indents instead of moving focus out of the editor
+    if (e.key === "Tab") {
+      e.preventDefault();
+      ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end");
+      setDirty(ef);
+      updateGutter(ef);
+    }
+  });
+  showMidView(relPath);
+}
+
+async function closeFileTab(relPath: string) {
+  const ef = S_EDIT.files.get(relPath);
+  if (!ef) return;
+  if (ef.dirty && !confirm(`${relPath} has unsaved changes.\nClose anyway and discard them?`)) return;
+  ef.tabEl.remove();
+  ef.paneEl.remove();
+  S_EDIT.files.delete(relPath);
+  S_EDIT.order = S_EDIT.order.filter((p) => p !== relPath);
+  if (S_EDIT.active === relPath) {
+    const last = S_EDIT.order[S_EDIT.order.length - 1];
+    showMidView(last ?? null);
+  }
+}
+
+// discard everything (project switch / new session: the files belong elsewhere)
+function closeAllFileTabs() {
+  for (const ef of S_EDIT.files.values()) { ef.tabEl.remove(); ef.paneEl.remove(); }
+  S_EDIT.files.clear();
+  S_EDIT.order = [];
+  S_EDIT.active = null;
+  $("editor-file-label").textContent = "";
+  $("editor-status").textContent = "";
+  $("editor-status").classList.remove("dirty");
+  showMidView(null); // back to Chat: no file is open anymore
+}
+
+// "Close all" from the tab context menu: ask once before dropping unsaved work
+function closeAllFilesInteractive() {
+  const dirty = [...S_EDIT.files.values()].filter((f) => f.dirty);
+  if (dirty.length && !confirm(`Discard unsaved changes in ${dirty.length} file(s)?\n` + dirty.map((f) => f.path).join("\n"))) return;
+  closeAllFileTabs();
+}
+
+async function saveFile(ef: EditorFile) {
+  if (!ef.dirty) { updateEditorStatus(ef); return; }
+  const r = await call("save_file", { path: ef.path, content: ef.ta.value });
+  if (!r || r.__error) {
+    const st = $("editor-status");
+    st.textContent = `save failed: ${(r && r.__error) || "error"}`;
+    st.classList.add("dirty");
+    return;
+  }
+  ef.saved = ef.ta.value;
+  setDirty(ef);
+  const now = new Date();
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  $("editor-status").textContent = `saved ${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`;
+  $("editor-status").classList.remove("dirty");
+}
+
+async function reloadActiveFile() {
+  const ef = S_EDIT.active ? S_EDIT.files.get(S_EDIT.active) : null;
+  if (!ef) return;
+  if (ef.dirty && !confirm(`${ef.path} has unsaved changes.\nReload from disk and discard them?`)) return;
+  const r = await call("file_content", { path: ef.path });
+  if (!r || r.__error) {
+    $("editor-status").textContent = `reload failed: ${(r && r.__error) || "error"}`;
+    return;
+  }
+  const pos = ef.ta.selectionStart;
+  ef.saved = r.content;
+  ef.ta.value = r.content;
+  ef.ta.selectionStart = ef.ta.selectionEnd = Math.min(pos, r.content.length);
+  ef.dirty = false;
+  ef.tabEl.classList.remove("dirty");
+  ef.tabEl.title = ef.path;
+  updateGutter(ef);
+  updateEditorStatus(ef);
+}
+
+// after a turn (or a rewind) the agent may have changed files we have open:
+// silently refresh the clean ones; dirty (user-edited) tabs are never touched
+async function refreshOpenFiles() {
+  for (const ef of S_EDIT.files.values()) {
+    if (ef.dirty) continue;
+    const r = await call("file_content", { path: ef.path });
+    if (!r || r.__error || r.content === ef.saved) continue;
+    ef.saved = r.content;
+    ef.ta.value = r.content;
+    updateGutter(ef);
+    if (S_EDIT.active === ef.path) updateEditorStatus(ef);
+  }
+}
+
+// Ctrl+S / Cmd+S saves the active file from anywhere in the window
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "s" && S_EDIT.active) {
+    e.preventDefault();
+    const ef = S_EDIT.files.get(S_EDIT.active);
+    if (ef) void saveFile(ef);
+  }
+});
 
 // ------------------------------------------------- context menu + modal
 function showMenu(x: number, y: number, items: { label: string; enabled?: boolean; fn?: () => void }[]) {
@@ -2028,7 +2124,7 @@ function onEvent(ev: AgentEvent) {
     refreshSessionList();
     refreshServerInfo();
     void refreshFileTree();
-    void refreshDiffTurns();
+    void refreshOpenFiles();
   } else if (k === "agent_finished") {
     log(ev, `${d.status} after ${d.steps} step(s)`);
   } else if (k === "plan_created" || k === "plan_started" || k === "subtask_started" || k === "subtask_finished" || k === "plan_finished") {
@@ -2056,7 +2152,7 @@ function onEvent(ev: AgentEvent) {
       await refreshSessionList();
       refreshContextEstimate();
       await refreshFileTree();
-      await refreshDiffTurns();
+      await refreshOpenFiles();
     })();
   } else if (k === "approval_requested") {
     log(ev, `approval requested: ${d.title ?? d.kind}`, "c-warn");
@@ -2171,22 +2267,16 @@ function setTerminalStatus(message: string, error = false) {
   $("term-retry-btn").classList.toggle("hidden", !error);
 }
 
+let termShells: { id: string; label: string }[] = [];
+
 async function loadTermShells() {
   const r = await call("term_shells", {}, { waitReady: true });
   if (!r || r.__error) throw new Error(String(r?.__error ?? "No response from server"));
-  const sel = $("term-shell-select") as HTMLSelectElement;
-  const prev = sel.value;
-  sel.innerHTML = "";
-  const shells: { id: string; label: string }[] = r.shells ?? [];
-  for (const s of shells) {
-    const opt = document.createElement("option");
-    opt.value = s.id;
-    opt.textContent = s.label;
-    sel.appendChild(opt);
-  }
-  if (prev && shells.some((s) => s.id === prev)) sel.value = prev;
+  termShells = (r.shells ?? []) as { id: string; label: string }[];
   termShellsLoaded = true;
 }
+// CDP-test hook: inspect the cached shell list (see window.__activeTerm)
+(window as any).__termShells = () => termShells;
 
 function fitActiveTerminal() {
   if (!activeTermId || $("term-pane").classList.contains("hidden")) return;
@@ -2223,14 +2313,17 @@ async function closeTerminal(termId: string) {
     activeTermId = next ?? null;
     if (next) activateTerminal(next);
   }
+  if (!TERMS.size) showPromptView(); // no terminal left: go back to the prompt
 }
 
 async function openTerminal(shellId?: string) {
   if (openingTerminal) return;
   openingTerminal = true;
   setTerminalStatus("Starting terminal…");
+  showTerminalView(); // the status line (and Retry) live inside the term pane
   try {
     await createTerminal(shellId);
+    setTerminalStatus("");
   } catch (e: any) {
     setTerminalStatus(`Unable to open terminal: ${e?.message ?? e}`, true);
   } finally {
@@ -2239,9 +2332,8 @@ async function openTerminal(shellId?: string) {
 }
 
 async function createTerminal(shellId?: string) {
-  if (!termShellsLoaded) await loadTermShells();
-  const sel = $("term-shell-select") as HTMLSelectElement;
-  const chosen = shellId || sel.value || undefined;
+  if (!termShellsLoaded || !termShells.length) await loadTermShells();
+  const chosen = shellId || termShells[0]?.id || undefined;
 
   const container = $("term-container");
   const el = document.createElement("div");
@@ -2289,7 +2381,10 @@ async function createTerminal(shellId?: string) {
     void closeTerminal(termId);
   });
   tab.append(lbl, closeBtn);
-  tab.addEventListener("click", () => activateTerminal(termId));
+  tab.addEventListener("click", () => {
+    activateTerminal(termId);
+    showTerminalView();
+  });
   $("term-tabs").appendChild(tab);
 
   const inst: TermInstance = { id: termId, label, term, fit, el, tab, exited: false };
@@ -2421,42 +2516,85 @@ function showTermCtxMenu(x: number, y: number) {
   termCtxMenu = menu;
 }
 document.addEventListener("mousedown", (e) => {
-  if (termCtxMenu && !termCtxMenu.contains(e.target as Node)) hideTermCtxMenu();
+  // clicks on "+" must not pre-hide the shell menu (its toggle lives in
+  // onNewTerminalClicked); everywhere else dismisses any open menu
+  const t = e.target as HTMLElement;
+  if (termCtxMenu && !termCtxMenu.contains(t) && t.id !== "term-new-btn") hideTermCtxMenu();
 });
 window.addEventListener("blur", hideTermCtxMenu);
 window.addEventListener("resize", hideTermCtxMenu);
 
-{
-  const bar = $("input-tabs");
-  bar.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      bar.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const name = (btn as HTMLElement).dataset.inputtab!;
-      const isTerm = name === "terminal";
-      $("prompt-pane").classList.toggle("hidden", isTerm);
-      $("term-pane").classList.toggle("hidden", !isTerm);
-      $("term-controls").classList.toggle("hidden", !isTerm);
-      // the spacer only applies in prompt mode: in terminal mode term-controls
-      // itself is the flex:1 element that keeps + pinned to the right
-      $("input-tabs-spacer").classList.toggle("hidden", isTerm);
-      if (isTerm) {
-        if (!TERMS.size) {
-          void openTerminal();
-        } else {
-          requestAnimationFrame(() => {
-            fitActiveTerminal();
-            if (activeTermId) TERMS.get(activeTermId)?.term.focus();
-          });
-        }
-      } else {
-        ($("input") as HTMLTextAreaElement).focus();
-      }
-    });
+// ------------------------------------------------- prompt / terminal views
+// VS Code-style: the tab bar holds the fixed Prompt tab, one tab per open
+// terminal, and a "+" pinned to the right. There is no dedicated Terminal
+// tab: clicking "+" opens a terminal (or a shell picker when several shells
+// exist), clicking Prompt switches back to the prompt.
+function setPromptTabActive(active: boolean) {
+  const btn = document.querySelector("#input-tabs .tab[data-inputtab='prompt']");
+  btn?.classList.toggle("active", active);
+}
+
+function showPromptView() {
+  setPromptTabActive(true);
+  for (const inst of TERMS.values()) inst.tab.classList.remove("active");
+  $("prompt-pane").classList.remove("hidden");
+  $("term-pane").classList.add("hidden");
+  ($("input") as HTMLTextAreaElement).focus();
+}
+
+function showTerminalView() {
+  setPromptTabActive(false);
+  $("prompt-pane").classList.add("hidden");
+  $("term-pane").classList.remove("hidden");
+  requestAnimationFrame(() => {
+    fitActiveTerminal();
+    if (activeTermId) TERMS.get(activeTermId)?.term.focus();
   });
 }
 
-$("term-new-btn").addEventListener("click", () => void openTerminal());
+document
+  .querySelector("#input-tabs .tab[data-inputtab='prompt']")!
+  .addEventListener("click", showPromptView);
+
+// "+" button: single shell -> open directly; several shells (e.g. Windows
+// PowerShell / Git Bash / CMD) -> popup menu above the button.
+async function onNewTerminalClicked() {
+  if (termCtxMenu) { hideTermCtxMenu(); return; } // second click closes the menu
+  if (!termShellsLoaded || !termShells.length) {
+    // a failing term_shells RPC must not block the click: openTerminal()
+    // retries the load and surfaces the error with a Retry button
+    try { await loadTermShells(); } catch { termShells = []; }
+  }
+  if (termShells.length <= 1) {
+    void openTerminal();
+    return;
+  }
+  showShellMenu($("term-new-btn"));
+}
+
+function showShellMenu(anchor: HTMLElement) {
+  hideTermCtxMenu();
+  const menu = document.createElement("div");
+  menu.id = "term-ctxmenu";
+  for (const s of termShells) {
+    const item = document.createElement("div");
+    item.className = "ctx-item";
+    item.textContent = s.label;
+    item.dataset.shell = s.id;
+    item.addEventListener("click", () => {
+      hideTermCtxMenu();
+      void openTerminal(s.id);
+    });
+    menu.appendChild(item);
+  }
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, r.top - menu.offsetHeight - 4)}px`;
+  termCtxMenu = menu;
+}
+
+$("term-new-btn").addEventListener("click", () => void onNewTerminalClicked());
 $("term-retry-btn").addEventListener("click", () => void openTerminal());
 
 const termResizeObserver = new ResizeObserver(() => {
@@ -2464,23 +2602,14 @@ const termResizeObserver = new ResizeObserver(() => {
 });
 termResizeObserver.observe($("term-container"));
 
-{
-  const bar = $("mid-tabs");
-  bar.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      bar.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const name = (btn as HTMLElement).dataset.midtab!;
-      $("chat").classList.toggle("hidden", name !== "chat");
-      $("diff-view").classList.toggle("hidden", name !== "diff");
-    });
-  });
-}
+(document.querySelector('#mid-tabs .tab[data-midtab="chat"]') as HTMLElement)
+  .addEventListener("click", () => showMidView(null));
 $("tree-refresh-btn").addEventListener("click", () => void refreshFileTree());
-($("diff-turn-select") as HTMLSelectElement).addEventListener("change", (e) => {
-  S_DIFF.selectedTurn = (e.target as HTMLSelectElement).value;
-  if (S_DIFF.selectedFile) void showFileDiff(S_DIFF.selectedFile);
+$("editor-save-btn").addEventListener("click", () => {
+  const ef = S_EDIT.active ? S_EDIT.files.get(S_EDIT.active) : null;
+  if (ef) void saveFile(ef);
 });
+$("editor-reload-btn").addEventListener("click", () => void reloadActiveFile());
 
 function switchLeftTab(name: string) {
   const btn = document.querySelector(`#left-tabs .tab[data-tab="${name}"]`) as HTMLElement;
@@ -2764,12 +2893,8 @@ $("new-session-btn").addEventListener("click", async () => {
   await refreshTurnList();
   await refreshSessionList();
   refreshContextEstimate();
-  S_DIFF.selectedFile = null;
-  S_DIFF.selectedTurn = null;
-  $("diff-file-label").textContent = "";
-  $("diff-body").innerHTML = '<div class="muted">select a file in the Files tab</div>';
+  closeAllFileTabs();
   void refreshFileTree();
-  void refreshDiffTurns();
   switchLeftTab("turns");
 });
 // window controls (frameless window: the page draws its own title bar)

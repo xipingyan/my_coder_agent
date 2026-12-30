@@ -1,4 +1,4 @@
-// Smoke test for the Files tree + Diff view (left "Files" tab, mid Chat/Diff tabs).
+// Smoke test for the Files tree + file editor (left "Files" tab, mid Chat + editor tabs).
 const { spawnApp, killApp, getWsUrl, connectCdp, wait } = require("./cdp_test_lib.cjs");
 const fs = require("fs");
 const os = require("os");
@@ -111,47 +111,124 @@ const check = (name, ok, extra = "") => {
   }
   check("collapsing/expanding src keeps working", fileRow);
 
-  // 4) click the unchanged file -> mid switches to Diff tab, plain content shown
+  // 4) click a file -> mid switches to the editor, an editable tab opens.
+  // the editor must take EXACTLY the rect chat had (opening the first file
+  // must not change the mid-pane layout; splitters are user-controlled only)
+  const chatRect = await evalJs(`(() => { const b = document.getElementById('chat').getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height), Math.round(b.top)]; })()`);
   await evalJs(`Array.from(document.querySelectorAll('#file-tree .tree-row')).find(e => e.textContent.includes('hello.txt')).click()`);
-  let diffShown = false;
+  let editorShown = false;
   for (let i = 0; i < 20; i++) {
-    diffShown = !!(await evalJs(`!document.getElementById('diff-view').classList.contains('hidden')`));
-    if (diffShown) break;
+    editorShown = !!(await evalJs(`!document.getElementById('editor-view').classList.contains('hidden')`));
+    if (editorShown) break;
     await wait(300);
   }
-  check("mid switched to Diff view", diffShown);
-  let diffText = "";
+  check("mid switched to editor view", editorShown);
+  const edRect = await evalJs(`(() => { const b = document.getElementById('editor-view').getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height), Math.round(b.top)]; })()`);
+  check("editor reuses the chat rect (no size change on first open)",
+    JSON.stringify(edRect) === JSON.stringify(chatRect), `chat=${JSON.stringify(chatRect)} editor=${JSON.stringify(edRect)}`);
+  let taText = "";
   for (let i = 0; i < 20; i++) {
-    diffText = await evalJs(`document.getElementById('diff-body').textContent`) ?? "";
-    if (!diffText.includes("loading...") && diffText.includes("line2")) break;
+    taText = await evalJs(`(() => { const ta = document.querySelector('.editor-pane:not(.hidden) .editor-ta'); return ta ? ta.value : ''; })()`) ?? "";
+    if (taText.includes("line2")) break;
     await wait(300);
   }
-  check("diff shows file content", diffText.includes("line2"), diffText.slice(0, 80));
-  check("diff turn select lists the seeded turn", !!(await evalJs(`document.getElementById('diff-turn-select').textContent.includes('seed turn')`)));
+  check("editor shows file content", taText.includes("line2"), taText.slice(0, 40));
+  check("editor tab opened for the file", !!(await evalJs(`(() => {
+    const t = document.querySelector('#editor-tabs .etab');
+    return t && t.classList.contains('active') && t.querySelector('.ename').textContent === 'hello.txt';
+  })()`)));
+  // gutter must RENDER one number per visual line (regression: missing
+  // white-space:pre collapsed the \n and showed ~3 numbers per row)
+  check("line-number gutter populated", !!(await evalJs(`(() => {
+    const g = document.querySelector('.editor-pane:not(.hidden) .editor-gutter');
+    return g && g.textContent.split('\\n')[0] === '1';
+  })()`)));
+  check("gutter renders one line number per row, aligned with the text", !!(await evalJs(`(() => {
+    const g = document.querySelector('.editor-pane:not(.hidden) .editor-gutter');
+    const ta = document.querySelector('.editor-pane:not(.hidden) .editor-ta');
+    if (!g) return false;
+    const cs = getComputedStyle(g);
+    if (cs.whiteSpace !== 'pre') return false;
+    // rendered line boxes of the gutter text: one per file line (hello.txt has
+    // 3 text lines). With the bug ("1 2 3 4" collapsed) they wrap to <= 2 rows.
+    const r = document.createRange();
+    r.selectNodeContents(g);
+    const rects = Array.from(r.getClientRects()).filter((x) => x.width > 0 || x.height > 0);
+    const ys = new Set(rects.map((x) => Math.round(x.top)));
+    if (ys.size < 3) return false;
+    // first number must sit on the same row as the text area's first line
+    const taTop = ta.getBoundingClientRect().top + parseFloat(getComputedStyle(ta).paddingTop);
+    return Math.abs(Math.min(...rects.map((x) => x.top)) - taTop) < 2;
+  })()`)));
 
-  // 4b) click the changed file -> real diff with deleted + added lines
+  // 4b) edit -> tab goes dirty (dot); Save writes to disk and clears the dirty flag
+  await evalJs(`(() => {
+    const ta = document.querySelector('.editor-pane:not(.hidden) .editor-ta');
+    ta.value = 'line1\\nline2 edited\\nline3\\n';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await wait(200);
+  check("edited tab is dirty", !!(await evalJs(`document.querySelector('#editor-tabs .etab').classList.contains('dirty')`)));
+  await evalJs(`document.getElementById('editor-save-btn').click()`);
+  let saved = false;
+  for (let i = 0; i < 20; i++) {
+    saved = fs.readFileSync(path.join(testRoot, "src", "hello.txt"), "utf8").includes("line2 edited");
+    if (saved) break;
+    await wait(300);
+  }
+  check("Ctrl+S save writes the file to disk", saved);
+  check("saved tab is clean again", !!(await evalJs(`!document.querySelector('#editor-tabs .etab').classList.contains('dirty')`)));
+
+  // 4c) open a second file: two tabs, switching between them works
   await evalJs(`Array.from(document.querySelectorAll('#file-tree .tree-row')).find(e => e.textContent.includes('mod.txt')).click()`);
-  let diffOk = false;
+  let twoTabs = false;
   for (let i = 0; i < 20; i++) {
-    diffOk = !!(await evalJs(`(() => {
-      const body = document.getElementById('diff-body');
-      return body.querySelector('.dline.del') && body.querySelector('.dline.add')
-        && body.querySelector('.dline.del .dtext').textContent === 'old line'
-        && body.querySelector('.dline.add .dtext').textContent === 'changed line';
-    })()`));
-    if (diffOk) break;
+    twoTabs = !!(await evalJs(`document.querySelectorAll('#editor-tabs .etab').length === 2`));
+    if (twoTabs) break;
     await wait(300);
   }
-  check("changed file shows del/add diff lines", diffOk);
-  if (!diffOk) console.log("backend:", backendLog().slice(-1500));
+  check("second file opens a second tab", twoTabs);
+  check("second tab is active and shows its content", !!(await evalJs(`(() => {
+    const t = Array.from(document.querySelectorAll('#editor-tabs .etab')).find(e => e.querySelector('.ename').textContent === 'mod.txt');
+    const ta = document.querySelector('.editor-pane:not(.hidden) .editor-ta');
+    return t && t.classList.contains('active') && ta && ta.value.includes('changed line');
+  })()`)));
 
-  // 5) Chat tab still works: switch back and forth
+  // 5) Chat tab still works: switch back and forth between chat and the editor
   await evalJs(`document.querySelector('#mid-tabs .tab[data-midtab="chat"]').click()`);
   await wait(200);
-  check("back to chat works", !!(await evalJs(`!document.getElementById('chat').classList.contains('hidden') && document.getElementById('diff-view').classList.contains('hidden')`)));
-  await evalJs(`document.querySelector('#mid-tabs .tab[data-midtab="diff"]').click()`);
+  check("back to chat works", !!(await evalJs(`!document.getElementById('chat').classList.contains('hidden') && document.getElementById('editor-view').classList.contains('hidden')`)));
+  await evalJs(`Array.from(document.querySelectorAll('#editor-tabs .etab')).find(e => e.querySelector('.ename').textContent === 'hello.txt').click()`);
   await wait(200);
-  check("back to diff works", !!(await evalJs(`!document.getElementById('diff-view').classList.contains('hidden')`)));
+  check("back to editor works", !!(await evalJs(`(() => {
+    const ta = document.querySelector('.editor-pane:not(.hidden) .editor-ta');
+    return !document.getElementById('editor-view').classList.contains('hidden') && ta && ta.value.includes('line2 edited');
+  })()`)));
+
+  // 5b) closing a clean tab removes it and activates the remaining one
+  await evalJs(`(() => {
+    const t = Array.from(document.querySelectorAll('#editor-tabs .etab')).find(e => e.querySelector('.ename').textContent === 'mod.txt');
+    t.querySelector('.eclose').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  })()`);
+  await wait(300);
+  check("close button removes the tab", !!(await evalJs(`document.querySelectorAll('#editor-tabs .etab').length === 1`)));
+
+  // 5c) right-click a file tab: menu with Close / Close all; Close all clears and shows chat
+  await evalJs(`(() => {
+    const t = document.querySelector('#editor-tabs .etab');
+    t.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 200, clientY: 200 }));
+  })()`);
+  await wait(200);
+  check("tab context menu shows Close / Close all", !!(await evalJs(`(() => {
+    const items = Array.from(document.querySelectorAll('#ctxmenu .item')).map(e => e.textContent);
+    return document.getElementById('ctxmenu').style.display === 'block'
+      && items.includes('Close') && items.includes('Close all');
+  })()`)));
+  await evalJs(`Array.from(document.querySelectorAll('#ctxmenu .item')).find(e => e.textContent === 'Close all').click()`);
+  await wait(300);
+  check("Close all closes every tab and shows chat", !!(await evalJs(`document.querySelectorAll('#editor-tabs .etab').length === 0
+    && !document.getElementById('chat').classList.contains('hidden')
+    && document.getElementById('editor-view').classList.contains('hidden')`)));
 
   // 6) tree refresh button does not break
   await evalJs(`document.getElementById('tree-refresh-btn').click()`);

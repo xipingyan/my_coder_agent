@@ -229,6 +229,7 @@ class Server:
             "answer": self.answer,
             "file_tree": self.file_tree,
             "file_content": self.file_content,
+            "save_file": self.save_file,
             "turn_file_original": self.turn_file_original,
             "term_shells": self.term_shells,
             "term_open": self.term_open,
@@ -577,6 +578,23 @@ class Server:
         if len(text) > 2_000_000:
             raise RuntimeError("file too large to display")
         return {"path": p["path"], "content": text}
+
+    def save_file(self, p: dict) -> dict:
+        """Save new content for a project file (GUI editor, Ctrl+S)."""
+        e = self._require_engine()
+        path = (e.root / p["path"]).resolve()
+        if e.root not in path.parents and path != e.root:
+            raise RuntimeError("path outside the project")
+        if not path.is_file():
+            raise RuntimeError(f"file not found: {p['path']}")
+        content = p.get("content")
+        if not isinstance(content, str):
+            raise RuntimeError("content must be a string")
+        data = content.encode("utf-8")
+        if path.read_bytes() == data:
+            return {"path": p["path"], "saved": False, "bytes": len(data)}
+        path.write_bytes(data)
+        return {"path": p["path"], "saved": True, "bytes": len(data)}
 
     def turn_file_original(self, p: dict) -> dict:
         """Content of a file *before* ``turn_id``; ``original`` is null if the

@@ -61,13 +61,13 @@ const app = spawnApp({});
 
   // Wait for backend connection & UI boot
   for (let i = 0; i < 60; i++) {
-    if (await get("!!document.querySelector('#input-tabs .tab[data-inputtab=\"terminal\"]')")) break;
+    if (await get("!!document.getElementById('term-new-btn')")) break;
     await wait(200);
   }
   await wait(800);
 
-  // Open the terminal
-  await get("document.querySelector('#input-tabs .tab[data-inputtab=\"terminal\"]').click()");
+  // Open the terminal via the "+" button (single shell: opens directly)
+  await get("document.getElementById('term-new-btn').click()");
   let tabs = 0;
   for (let i = 0; i < 50; i++) {
     tabs = await get("document.querySelectorAll('#term-tabs .term-tab').length");

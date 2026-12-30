@@ -322,3 +322,31 @@ def test_delete_sessions(server_process):
             assert r["ok"] and r["new_session"] != current
 
     asyncio.run(scenario())
+
+
+def test_file_editor_save(server_process):
+    """file_content + save_file (the GUI editor's Ctrl+S round trip)."""
+    url, project, home = server_process
+    (project / "ed.txt").write_text("orig\n", encoding="utf-8")
+
+    async def scenario():
+        async with websockets.connect(url) as ws:
+            c = Client(ws)
+            await c.call("open_project", root=str(project))
+            r = await c.call("file_content", path="ed.txt")
+            assert r["content"] == "orig\n"
+            # save writes the new content to disk
+            r = await c.call("save_file", path="ed.txt", content="edited\n")
+            assert r["saved"] is True
+            assert (project / "ed.txt").read_text(encoding="utf-8") == "edited\n"
+            # saving identical content is a no-op
+            r = await c.call("save_file", path="ed.txt", content="edited\n")
+            assert r["saved"] is False
+            # path traversal and missing files must error, not crash
+            with pytest.raises(AssertionError):
+                await c.call("save_file", path="../out.txt", content="x")
+            with pytest.raises(AssertionError):
+                await c.call("save_file", path="missing.txt", content="x")
+            assert not (project.parent / "out.txt").exists()
+
+    asyncio.run(scenario())

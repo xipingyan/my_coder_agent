@@ -78,8 +78,9 @@ const check = (name, ok, extra = "") => {
   // 1) the removed buttons stay removed
   check("toolbar has no Terminal button", !(await evalJs(`!!document.getElementById('terminal-btn')`)));
   check("send row has no Re-send button", !(await evalJs(`!!document.getElementById('resend-btn')`)));
-  check("Terminal tab still next to the Prompt tab",
-    !!(await evalJs(`!!document.querySelector('#input-tabs .tab[data-inputtab="terminal"]')`)));
+  check("new-terminal (+) button next to the Prompt tab, no Terminal tab",
+    !!(await evalJs(`!!document.getElementById('term-new-btn')
+      && !document.querySelector('#input-tabs .tab[data-inputtab="terminal"]')`)));
 
   // 2) one resend icon per user prompt, in prompt order, and actually visible
   check("one resend icon per prompt", !!(await evalJs(`(() => {

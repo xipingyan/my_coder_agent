@@ -50,25 +50,26 @@ const app = spawnApp({});
 
   // Wait for backend connection & UI boot
   for (let i = 0; i < 60; i++) {
-    if (await get("!!document.querySelector('#input-tabs .tab[data-inputtab=\"terminal\"]')")) break;
+    if (await get("!!document.getElementById('term-new-btn')")) break;
     await wait(200);
   }
   await wait(800);
 
-  // The Terminal tab (right of the Prompt tab) is the only entry point now that
-  // the duplicate toolbar button is gone: it must be visible and clickable, and
-  // the toolbar must no longer carry its own Terminal button.
-  const tabVisible = await get(`(() => {
-    const el = document.querySelector('#input-tabs .tab[data-inputtab="terminal"]'), r = el.getBoundingClientRect();
+  // The "+" button (rightmost in the input tab bar) is the only entry point:
+  // there is no Terminal tab anymore, and no shell dropdown.
+  const plusVisible = await get(`(() => {
+    const el = document.getElementById('term-new-btn'), r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
   })()`);
-  if (!tabVisible) throw new Error("terminal tab is not visible");
+  if (!plusVisible) throw new Error("+ button is not visible");
+  if (await get("!!document.querySelector('#input-tabs .tab[data-inputtab=\"terminal\"]')")) throw new Error("Terminal tab still exists");
+  if (await get("!!document.getElementById('term-shell-select')")) throw new Error("shell dropdown still exists");
   if (await get("!!document.getElementById('terminal-btn')")) throw new Error("toolbar still has a Terminal button");
 
   // A backend failure must be visible and retryable rather than a blank pane.
   await get(`window.__terminalEvents = []; window.api.onEvent(ev => { if (ev.event.startsWith('term_')) window.__terminalEvents.push(ev); });`);
   await get(`window.__sendHook = (method) => { if (method === 'term_shells') throw new Error('test terminal failure'); }`);
-  await get(`document.querySelector('#input-tabs .tab[data-inputtab="terminal"]').click()`);
+  await get(`document.getElementById('term-new-btn').click()`);
   let errorShown = false;
   for (let i = 0; i < 50; i++) {
     errorShown = await get("!document.getElementById('term-retry-btn').classList.contains('hidden') && document.getElementById('term-status').textContent.includes('test terminal failure')");
@@ -81,7 +82,7 @@ const app = spawnApp({});
   // Wait for shells & first terminal tab to appear
   let shells = [];
   for (let i = 0; i < 50; i++) {
-    shells = await get("Array.from(document.querySelectorAll('#term-shell-select option')).map(o => o.value)");
+    shells = await get("(window.__termShells ? window.__termShells() : []).map(s => s.id)");
     const tabs = await get("document.querySelectorAll('#term-tabs .term-tab').length");
     if (shells.length > 0 && tabs > 0) break;
     await wait(200);

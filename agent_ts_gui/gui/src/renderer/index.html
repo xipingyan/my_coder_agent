@@ -58,30 +58,27 @@
 
     <div id="mid">
       <div id="mid-tabs">
-        <button class="tab active" data-midtab="chat">Chat</button>
-        <button class="tab" data-midtab="diff">Diff</button>
+        <button class="tab active" data-midtab="chat" title="Chat with the agent">Chat</button>
+        <span id="editor-tabs"></span>
       </div>
       <div id="chat" class="log"></div>
-      <div id="diff-view" class="hidden">
-        <div id="diff-toolbar">
-          <label>Turn: <select id="diff-turn-select"></select></label>
-          <span id="diff-file-label" class="m"></span>
+      <div id="editor-view" class="hidden">
+        <div id="editor-toolbar">
+          <span id="editor-file-label" class="m"></span>
+          <span id="editor-status" class="muted m"></span>
           <span class="flex1"></span>
-          <span class="muted">read-only</span>
+          <button id="editor-reload-btn" title="Reload the file from disk (discards unsaved changes)">&#10227; Reload</button>
+          <button id="editor-save-btn" title="Save your changes (Ctrl+S)">Save</button>
         </div>
-        <div id="diff-body" class="m"></div>
+        <div id="editor-body"></div>
       </div>
       <div class="splitter h" id="split-input" title="Drag to resize, double-click to reset"></div>
       <div id="input-zone">
         <div id="input-tabs">
           <button class="tab active" data-inputtab="prompt">Prompt</button>
-          <button class="tab" data-inputtab="terminal">Terminal</button>
+          <span id="term-tabs"></span>
           <span id="input-tabs-spacer" class="flex1"></span>
-          <span id="term-controls" class="hidden">
-            <span id="term-tabs"></span>
-            <select id="term-shell-select" title="Select shell"></select>
-            <button id="term-new-btn" title="New terminal">+</button>
-          </span>
+          <button id="term-new-btn" title="New terminal">+</button>
         </div>
         <div id="prompt-pane">
           <div id="skill-attach" class="hidden"></div>
